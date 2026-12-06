@@ -234,7 +234,7 @@ repositoryRouter.get("/file", async (req: AuthenticatedRequest, res) => {
       });
     }
 
-    const candidateRefs = [requestedRef, project.branch, project.defaultBranch, "main", "master", "HEAD"].filter(Boolean) as string[];
+    const candidateRefs = [...new Set([requestedRef, project.branch, project.defaultBranch, "main", "master", "HEAD"].filter(Boolean) as string[])];
 
     // 1. Try GitHub Contents API with candidate refs
     for (const ref of candidateRefs) {
