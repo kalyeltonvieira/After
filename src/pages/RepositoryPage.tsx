@@ -919,35 +919,44 @@ export function RepositoryPage() {
     .slice(0, 600);
 
   const treeRows = useMemo(() => {
-    const sourceItems = Array.isArray(data.tree) ? data.tree.filter((item: any) => item.type === "blob") : [];
+    const sourceItems = Array.isArray(data.tree) ? data.tree : [];
     const query = search.trim().toLowerCase();
     const matchedFiles = sourceItems.filter((item: any) =>
-      !query || String(item.path).toLowerCase().includes(query)
+      item.type === "blob" && (!query || String(item.path).toLowerCase().includes(query))
     );
     const matchedPaths = new Set<string>();
-
-    for (const item of matchedFiles) {
-      const parts = String(item.path).split("/");
-      for (let i = 1; i < parts.length; i += 1) {
-        matchedPaths.add(parts.slice(0, i).join("/"));
-      }
-    }
-
     const rows = new Map<string, { path: string; kind: "directory" | "file"; name: string; depth: number }>();
 
+    for (const item of sourceItems) {
+      if (item.type !== "tree") continue;
+      const path = String(item.path || "");
+      if (!path || (query && !path.toLowerCase().includes(query))) continue;
+      const parts = path.split("/");
+      rows.set(path, {
+        path,
+        kind: "directory",
+        name: parts[parts.length - 1],
+        depth: parts.length - 1,
+      });
+    }
+
     for (const item of matchedFiles) {
-      const parts = String(item.path).split("/");
+      const path = String(item.path);
+      const parts = path.split("/");
       for (let i = 1; i < parts.length; i += 1) {
         const dirPath = parts.slice(0, i).join("/");
-        rows.set(dirPath, {
-          path: dirPath,
-          kind: "directory",
-          name: parts[i - 1],
-          depth: i - 1,
-        });
+        matchedPaths.add(dirPath);
+        if (!rows.has(dirPath)) {
+          rows.set(dirPath, {
+            path: dirPath,
+            kind: "directory",
+            name: parts[i - 1],
+            depth: i - 1,
+          });
+        }
       }
-      rows.set(String(item.path), {
-        path: String(item.path),
+      rows.set(path, {
+        path,
         kind: "file",
         name: parts[parts.length - 1],
         depth: Math.max(0, parts.length - 1),
@@ -957,16 +966,21 @@ export function RepositoryPage() {
     const isHidden = (path: string) => {
       const parts = path.split("/");
       for (let i = 1; i < parts.length; i += 1) {
-        if (collapsedDirs.has(parts.slice(0, i).join("/"))) return true;
+        if (!expandedDirs.has(parts.slice(0, i).join("/"))) return true;
       }
       return false;
     };
 
     return [...rows.values()]
-      .filter((row) => matchedPaths.has(row.path) || row.kind === "file")
+      .filter((row) => row.kind === "file" || matchedPaths.has(row.path) || sourceItems.some((item: any) => item.type === "tree" && item.path === row.path))
       .filter((row) => !isHidden(row.path))
-      .sort((a, b) => a.path.localeCompare(b.path));
-  }, [data.tree, search, collapsedDirs]);
+      .sort((a, b) => {
+        const parentA = a.path.split("/").slice(0, -1).join("/");
+        const parentB = b.path.split("/").slice(0, -1).join("/");
+        if (parentA === parentB && a.kind !== b.kind) return a.kind === "directory" ? -1 : 1;
+        return a.path.localeCompare(b.path);
+      });
+  }, [data.tree, search, expandedDirs]);
 
   const blameForLine = (lineNumber: number) =>
     blame.find((range) => lineNumber >= Number(range.startingLine) && lineNumber <= Number(range.endingLine)) || null;
@@ -1146,17 +1160,18 @@ export function RepositoryPage() {
                   <button
                     key={item.path}
                     type="button"
-                    onClick={() => setCollapsedDirs((current) => {
-                      const next = new Set(current);
-                      if (next.has(item.path)) next.delete(item.path);
-                      else next.add(item.path);
-                      return next;
-                    })}
+                    onClick={() => toggleDirectory(item.path)}
                     className="w-full text-left px-2.5 py-1.5 rounded-lg font-mono text-[10px] text-zinc-500 hover:bg-sky-50 dark:hover:bg-sky-950/30 hover:text-zinc-800 dark:hover:text-zinc-200 flex items-center gap-1.5 transition-colors cursor-pointer"
                     style={{ paddingLeft: `${8 + item.depth * 14}px` }}
+                    aria-expanded={expandedDirs.has(item.path)}
+                    title={item.path}
                   >
-                    {collapsedDirs.has(item.path) ? <ChevronRight className="w-3 h-3 shrink-0 text-zinc-400" /> : <ChevronDown className="w-3 h-3 shrink-0 text-sky-500" />}
-                    <Folder className={`w-3.5 h-3.5 shrink-0 ${collapsedDirs.has(item.path) ? "text-zinc-400" : "text-sky-500"}`} />
+                    {loadingTreeDirs.has(item.path)
+                      ? <Loader2 className="w-3 h-3 shrink-0 animate-spin text-sky-500" />
+                      : expandedDirs.has(item.path)
+                        ? <ChevronDown className="w-3 h-3 shrink-0 text-sky-500" />
+                        : <ChevronRight className="w-3 h-3 shrink-0 text-zinc-400" />}
+                    <Folder className={`w-3.5 h-3.5 shrink-0 ${expandedDirs.has(item.path) ? "text-sky-500" : "text-zinc-400"}`} />
                     <span className="truncate">{item.name}</span>
                   </button>
                 ) : (
