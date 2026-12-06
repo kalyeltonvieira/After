@@ -102,6 +102,9 @@ test("Security: redactSecrets removes provider tokens, assignments, bearer token
     'API_KEY="api_key_value_that_must_be_removed"',
     "Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789",
     "password=supersecretpasswordvalue",
+    "token=this_is_a_sensitive_token_value_12345",
+    "private_key=private_key_value_not_to_be_sent",
+    "DATABASE_URL=postgres://alice:verysecretpass@db.example.com/app",
     privateKey,
   ].join("\n");
 
@@ -111,6 +114,9 @@ test("Security: redactSecrets removes provider tokens, assignments, bearer token
   assert.equal(redacted.includes("api_key_value_that_must_be_removed"), false);
   assert.equal(redacted.includes("abcdefghijklmnopqrstuvwxyz0123456789"), false);
   assert.equal(redacted.includes("supersecretpasswordvalue"), false);
+  assert.equal(redacted.includes("this_is_a_sensitive_token_value_12345"), false);
+  assert.equal(redacted.includes("private_key_value_not_to_be_sent"), false);
+  assert.equal(redacted.includes("verysecretpass"), false);
   assert.equal(redacted.includes("FAKE_PRIVATE_KEY_MATERIAL"), false);
   assert.equal(redacted.includes("BEGIN PRIVATE KEY"), false);
 });
@@ -150,6 +156,7 @@ test("Security: AI routes validate focused paths and sanitize commit and PR patc
   assert.match(aiRouteSource, /sanitizeChangedFile/);
   assert.match(aiRouteSource, /redactSecrets\(file\.patch\)/);
   assert.match(aiRouteSource, /sanitizeAIData\(contextPayload\)/);
+  assert.match(aiRouteSource, /sanitizeAIData\(\(context as any\)\.memoryEntries/);
 });
 
 test("Security: Gemini boundary scrubs every prompt before sending it", () => {
