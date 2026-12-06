@@ -5,7 +5,8 @@ import { listProjectsByOwner, saveProjectDoc } from "../localStore.js";
 import { loadProjectContext } from "../projectContext.js";
 
 import { getGitHubToken, getPersistentGitHubToken } from "../githubSession.js";
-import { parseGitHubRepo, getCompleteRepositoryTree, getGitBlobContent } from "../services/githubService.js";
+import { parseGitHubRepo, getGitBlobContent } from "../services/githubService.js";
+import { mapGitHubDirectoryEntries, isExcludedRepositoryPath } from "../services/repositoryTree.js";
 import { analyzeSource } from "../services/codeAnalyzer.js";
 import crypto from "node:crypto";
 import { isSensitiveFilePath, sanitizeRepoRelativePath } from "../services/sensitiveFileFilter.js";
@@ -156,61 +157,39 @@ repositoryRouter.get("/info", async (req: AuthenticatedRequest, res) => {
 repositoryRouter.get("/tree", async (req: AuthenticatedRequest, res) => {
   try {
     const { project, parsed, token } = await getProjectRepository(req, String(req.query.projectId || ""));
-    const requestedRef = String(req.query.ref || project.branch || "").trim();
-    const excluded = /(^|\/)(node_modules|\.git|dist|build|coverage|\.cache|venv|__pycache__)($|\/)/;
+    const requestedRef = String(req.query.ref || project.branch || project.defaultBranch || "").trim();
+    const requestedPath = String(req.query.path || "").trim();
+    const directoryPath = requestedPath ? sanitizeRepoRelativePath(requestedPath) : "";
 
-    // 1. Try complete tree through githubService (handles large trees, directory pagination & default branch)
-    try {
-      const completeTree = await getCompleteRepositoryTree(parsed.owner, parsed.repo, requestedRef || undefined, token);
-      const filtered = Array.isArray(completeTree?.tree)
-        ? completeTree.tree.filter((item: any) => !excluded.test(String(item.path || "")))
-        : [];
-      if (filtered.length > 0) {
-        const dedupedMap = new Map<string, any>();
-        for (const item of filtered) {
-          if (!dedupedMap.has(item.path)) {
-            dedupedMap.set(item.path, item);
-          }
-        }
-        return res.json({
-          sha: completeTree.sha || requestedRef || "HEAD",
-          truncated: Boolean(completeTree.truncated),
-          tree: Array.from(dedupedMap.values()),
-        });
-      }
-    } catch (completeTreeErr: any) {
-      const status = Number(completeTreeErr?.status || 0);
-      if ([401, 403, 404, 429].includes(status) || /rate limit/i.test(completeTreeErr?.message || "")) {
-        console.warn(`GitHub repository tree access restricted (${status || 429}):`, completeTreeErr?.message);
-        throw completeTreeErr;
-      }
-      console.warn("Complete tree fetch failed, trying direct tree query fallback:", completeTreeErr?.message);
+    if (requestedPath && !directoryPath) {
+      return res.status(400).json({ error: "A valid repository directory path is required." });
+    }
+    if (directoryPath && isExcludedRepositoryPath(directoryPath)) {
+      return res.status(403).json({ error: "This generated or dependency directory is not exposed in the repository explorer." });
     }
 
-    // 2. Fallback to candidate refs on GitHub Trees API
-    const candidateRefs = [requestedRef, project.branch, project.defaultBranch, "main", "master", "HEAD"].filter(Boolean) as string[];
-    for (const ref of candidateRefs) {
-      try {
-        const { body } = await githubFetch(`/repos/${parsed.owner}/${parsed.repo}/git/trees/${encodeURIComponent(ref)}?recursive=1`, token);
-        const tree = Array.isArray(body?.tree) ? body.tree.filter((item: any) => !excluded.test(String(item.path || ""))) : [];
-        if (tree.length > 0) {
-          const dedupedMap = new Map<string, any>();
-          for (const item of tree) {
-            if (!dedupedMap.has(item.path)) {
-              dedupedMap.set(item.path, item);
-            }
-          }
-          return res.json({ sha: body?.sha || ref, truncated: Boolean(body?.truncated), tree: Array.from(dedupedMap.values()) });
-        }
-      } catch {
-        // Continue to next ref candidate
-      }
+    const contentsPath = directoryPath
+      ? `/${directoryPath.split("/").map(encodeURIComponent).join("/")}`
+      : "";
+    const url = `/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/contents${contentsPath}?ref=${encodeURIComponent(requestedRef)}`;
+    const { body } = await githubFetch(url, token);
+    if (!Array.isArray(body)) {
+      return res.status(404).json({
+        error: directoryPath
+          ? `Directory '${directoryPath}' was not found in the selected branch.`
+          : "Could not load the repository root directory.",
+        path: directoryPath,
+        tree: [],
+      });
     }
 
-    return res.status(404).json({
-      error: `Could not load repository tree for ${parsed.owner}/${parsed.repo} on branch '${requestedRef || project.defaultBranch || "default"}'. Verify the repository name, branch, and GitHub access permissions.`,
-      sha: requestedRef || "HEAD",
-      tree: [],
+    const tree = mapGitHubDirectoryEntries(body, directoryPath);
+    return res.json({
+      ref: requestedRef,
+      path: directoryPath,
+      lazy: true,
+      tree,
+      count: tree.length,
     });
   } catch (error) { return handleRouteError(res, error); }
 });
