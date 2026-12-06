@@ -212,9 +212,10 @@ function maskPythonCode(source: string): string {
     }
 
     if (quote) {
-      if (char === "\n" && !triple) {
-        quote = null;
+      if (char === "\n") {
+        if (!triple) quote = null;
         escaped = false;
+        output[i] = "\n";
         continue;
       }
       output[i] = " ";
