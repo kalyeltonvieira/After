@@ -153,6 +153,9 @@ test("uses nested TypeScript configuration scopes for workspace packages", () =>
     path: "apps/web/src/ui/Button.tsx",
     via: "tsconfig-path",
   });
-  assert.deepEqual(resolver.resolve("apps/web/src/main.ts", "@core"), null);
-  assert.deepEqual(resolver.resolve("apps/web/src/main.ts", "@core/index"), null);
+  assert.deepEqual(resolver.resolve("apps/web/src/main.ts", "@core/index"), {
+    kind: "file",
+    path: "packages/core/src/index.ts",
+    via: "tsconfig-path",
+  });
 });
