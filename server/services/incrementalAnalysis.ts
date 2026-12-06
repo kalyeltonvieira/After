@@ -19,6 +19,69 @@ type IncrementalInput = {
 const sourceExtensions = /\.(tsx?|jsx?|vue|py|go|rs)$/i;
 const ignoredPath = /(^|\/)(node_modules|vendor|dist|build|coverage|\.git|\.cache|venv|__pycache__)(\/|$)/;
 const projectQueues = new Map<string, Promise<void>>();
+const scheduledJobIds = new Set<string>();
+const workerId = `${process.pid}:${crypto.randomUUID()}`;
+const ACTIVE_JOB_STATUSES = new Set(["fetching", "analyzing", "building_graph"]);
+const JOB_LEASE_MS = 2 * 60_000;
+const JOB_HEARTBEAT_MS = 30_000;
+const MAX_JOB_ATTEMPTS = 3;
+
+function compactAnalysisJobs(jobs: any[]): any[] {
+  const active = jobs.filter((job) =>
+    job && (job.status === "queued" || ACTIVE_JOB_STATUSES.has(String(job.status)))
+  );
+  const terminal = jobs
+    .filter((job) => job && job.status !== "queued" && !ACTIVE_JOB_STATUSES.has(String(job.status)))
+    .sort((a, b) => String(b.updatedAt || b.completedAt || "").localeCompare(String(a.updatedAt || a.completedAt || "")))
+    .slice(0, 50);
+  return [...active, ...terminal].sort((a, b) =>
+    String(b.updatedAt || b.createdAt || "").localeCompare(String(a.updatedAt || a.createdAt || ""))
+  );
+}
+
+function isRetryableAnalysisError(error: any): boolean {
+  const message = String(error?.message || error || "");
+  const status = Number(error?.status || error?.statusCode || message.match(/\((\d{3})\)/)?.[1] || 0);
+  if (status) return [408, 425, 429].includes(status) || status >= 500;
+  return /network|fetch failed|timeout|temporarily unavailable|econnreset|econnrefused|etimedout|enotfound|socket hang up/i.test(message);
+}
+
+export function isRecoverableIncrementalJob(job: Record<string, any>, now = Date.now()): boolean {
+  if (job.mode !== "incremental" || !job.projectId || !job.ownerId) return false;
+  if (job.status === "queued") {
+    const nextAttemptAt = Date.parse(String(job.nextAttemptAt || ""));
+    return !Number.isFinite(nextAttemptAt) || nextAttemptAt <= now;
+  }
+  if (!ACTIVE_JOB_STATUSES.has(String(job.status))) return false;
+
+  const leaseExpiresAt = Date.parse(String(job.leaseExpiresAt || ""));
+  if (Number.isFinite(leaseExpiresAt)) return leaseExpiresAt <= now;
+
+  // Jobs created before leases were introduced are recoverable after a grace period.
+  const lastUpdate = Date.parse(String(job.heartbeatAt || job.updatedAt || job.startedAt || ""));
+  return !Number.isFinite(lastUpdate) || now - lastUpdate >= JOB_LEASE_MS;
+}
+
+function scheduleIncrementalAnalysis(input: IncrementalInput & { jobId: string }): boolean {
+  if (scheduledJobIds.has(input.jobId)) return false;
+  scheduledJobIds.add(input.jobId);
+
+  const previous = projectQueues.get(input.projectId) || Promise.resolve();
+  let task: Promise<void>;
+  task = previous
+    .catch(() => undefined)
+    .then(() => runIncrementalAnalysis(input))
+    .catch((error) => {
+      console.warn("Incremental analysis worker failed:", error?.message || error);
+    })
+    .finally(() => {
+      scheduledJobIds.delete(input.jobId);
+      if (projectQueues.get(input.projectId) === task) projectQueues.delete(input.projectId);
+    });
+
+  projectQueues.set(input.projectId, task);
+  return true;
+}
 
 const symbolPatterns: Array<{ regex: RegExp; type: "function" | "class" }> = [
   { regex: /(?:export\s+default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/g, type: "function" },
@@ -93,10 +156,10 @@ async function setJob(projectId: string, jobId: string, patch: Record<string, an
       projectId,
       updatedAt: now,
     };
-    const nextJobs = [
+    const nextJobs = compactAnalysisJobs([
       nextJob,
       ...jobs.filter((job: any) => job.id !== jobId),
-    ].slice(0, 30);
+    ]);
 
     return {
       ...project,
@@ -191,8 +254,21 @@ export async function enqueueIncrementalAnalysis(input: IncrementalInput) {
 
   const existingJobs = Array.isArray(project.analysisJobs) ? project.analysisJobs : [];
   const existing = existingJobs.find((job: any) => job.id === jobId);
-  if (existing && ["queued", "fetching", "analyzing", "building_graph"].includes(String(existing.status))) {
+  if (existing && (existing.status === "queued" || ACTIVE_JOB_STATUSES.has(String(existing.status)))) {
+    scheduleIncrementalAnalysis({
+      ...input,
+      changedFiles: Array.isArray(existing.changedFiles) ? existing.changedFiles : input.changedFiles,
+      removedFiles: Array.isArray(existing.removedFiles) ? existing.removedFiles : input.removedFiles,
+      jobId,
+    });
     return { jobId, queued: false };
+  }
+
+  const pendingJobs = existingJobs.filter((job: any) =>
+    job.status === "queued" || ACTIVE_JOB_STATUSES.has(String(job.status))
+  );
+  if (pendingJobs.length >= 1000) {
+    throw new Error("This project has too many pending analysis jobs. Wait for the queue to drain before adding more.");
   }
 
   const now = new Date().toISOString();
@@ -206,32 +282,100 @@ export async function enqueueIncrementalAnalysis(input: IncrementalInput) {
     commitSha: input.commitSha || null,
     changedFiles: [...new Set(input.changedFiles)],
     removedFiles: [...new Set(input.removedFiles || [])],
+    attemptCount: 0,
+    maxAttempts: MAX_JOB_ATTEMPTS,
+    nextAttemptAt: now,
     createdAt: existing?.createdAt || now,
     updatedAt: now,
   };
   await saveProjectDoc(input.projectId, {
-    analysisJobs: [job, ...existingJobs.filter((item: any) => item.id !== jobId)].slice(0, 30),
+    analysisJobs: compactAnalysisJobs([
+      job,
+      ...existingJobs.filter((item: any) => item.id !== jobId),
+    ]),
     updatedAt: now,
   }, { merge: true });
 
-  const previous = projectQueues.get(input.projectId) || Promise.resolve();
-  const task = previous
-    .catch(() => undefined)
-    .then(() => runIncrementalAnalysis({ ...input, jobId }))
-    .catch((error) => {
-      console.warn("Incremental analysis worker failed:", error?.message);
-    });
-  projectQueues.set(input.projectId, task);
-  void task.finally(() => {
-    if (projectQueues.get(input.projectId) === task) projectQueues.delete(input.projectId);
-  });
-
+  scheduleIncrementalAnalysis({ ...input, jobId });
   return { jobId, queued: true };
 }
 
+async function claimIncrementalJob(input: IncrementalInput & { jobId: string }): Promise<number | null> {
+  const now = Date.now();
+  let attemptCount: number | null = null;
+
+  await updateProjectDoc(input.projectId, (project) => {
+    if (!project || project.ownerId !== input.ownerId) return null;
+    const jobs = Array.isArray(project.analysisJobs) ? project.analysisJobs : [];
+    const current = jobs.find((job: any) => job.id === input.jobId);
+    if (!current || current.mode !== "incremental" || current.status !== "queued") return project;
+
+    const nextAttemptAt = Date.parse(String(current.nextAttemptAt || ""));
+    if (Number.isFinite(nextAttemptAt) && nextAttemptAt > now) return project;
+
+    attemptCount = Number(current.attemptCount || 0) + 1;
+    const claimed = {
+      ...current,
+      status: "fetching",
+      attemptCount,
+      maxAttempts: MAX_JOB_ATTEMPTS,
+      workerId,
+      startedAt: current.startedAt || new Date(now).toISOString(),
+      heartbeatAt: new Date(now).toISOString(),
+      leaseExpiresAt: new Date(now + JOB_LEASE_MS).toISOString(),
+      updatedAt: new Date(now).toISOString(),
+      error: null,
+    };
+
+    return {
+      ...project,
+      analysisJobs: compactAnalysisJobs([
+        claimed,
+        ...jobs.filter((job: any) => job.id !== input.jobId),
+      ]),
+      updatedAt: new Date(now).toISOString(),
+    };
+  });
+
+  return attemptCount;
+}
+
+async function renewIncrementalJobLease(projectId: string, jobId: string): Promise<void> {
+  const now = Date.now();
+  await updateProjectDoc(projectId, (project) => {
+    if (!project) return null;
+    const jobs = Array.isArray(project.analysisJobs) ? project.analysisJobs : [];
+    const current = jobs.find((job: any) => job.id === jobId);
+    if (!current || current.workerId !== workerId || !ACTIVE_JOB_STATUSES.has(String(current.status))) {
+      return project;
+    }
+    const renewed = {
+      ...current,
+      heartbeatAt: new Date(now).toISOString(),
+      leaseExpiresAt: new Date(now + JOB_LEASE_MS).toISOString(),
+      updatedAt: new Date(now).toISOString(),
+    };
+    return {
+      ...project,
+      analysisJobs: compactAnalysisJobs([renewed, ...jobs.filter((job: any) => job.id !== jobId)]),
+    };
+  });
+}
+
 async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string }) {
+  let attemptCount = 0;
+  let leaseHeartbeat: ReturnType<typeof setInterval> | null = null;
   try {
-    await setJob(input.projectId, input.jobId, { status: "fetching", startedAt: new Date().toISOString(), error: null });
+    const claimedAttempt = await claimIncrementalJob(input);
+    if (!claimedAttempt) return;
+    attemptCount = claimedAttempt;
+
+    leaseHeartbeat = setInterval(() => {
+      void renewIncrementalJobLease(input.projectId, input.jobId).catch((error) => {
+        console.warn("Could not renew incremental analysis lease:", error?.message || error);
+      });
+    }, JOB_HEARTBEAT_MS);
+    leaseHeartbeat.unref?.();
 
     const project = await getProjectDoc(input.projectId);
     if (!project || project.ownerId !== input.ownerId) throw new Error("Project no longer exists or is not owned by the event owner.");
@@ -275,9 +419,12 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
         parent = makeFileNode(path);
         nodes.push(parent);
       } else {
-        parent.changesCount = Number(parent.changesCount || 0) + 1;
+        if (parent.lastAnalyzedJobId !== input.jobId) {
+          parent.changesCount = Number(parent.changesCount || 0) + 1;
+        }
         parent.status = "updated";
       }
+      parent.lastAnalyzedJobId = input.jobId;
 
       for (let i = nodes.length - 1; i >= 0; i -= 1) {
         if (nodes[i].parentId === parent.id) nodes.splice(i, 1);
@@ -501,15 +648,36 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
       status: "completed",
       completedAt: now,
       updatedAt: now,
+      workerId: null,
+      leaseExpiresAt: null,
+      heartbeatAt: now,
+      nextAttemptAt: null,
       summary: `Reprocessed ${changed.size} changed file(s) and updated the persisted Product Graph.`,
     });
   } catch (error: any) {
-    await setJob(input.projectId, input.jobId, {
-      status: "failed",
-      completedAt: new Date().toISOString(),
-      error: error?.message || "Incremental analysis failed.",
-    });
+    if (attemptCount > 0) {
+      const now = new Date();
+      const retryable = isRetryableAnalysisError(error) && attemptCount < MAX_JOB_ATTEMPTS;
+      const retryDelayMs = Math.min(15_000 * (2 ** Math.max(0, attemptCount - 1)), 120_000);
+      try {
+        await setJob(input.projectId, input.jobId, {
+          status: retryable ? "queued" : "failed",
+          completedAt: retryable ? null : now.toISOString(),
+          updatedAt: now.toISOString(),
+          workerId: null,
+          leaseExpiresAt: null,
+          heartbeatAt: now.toISOString(),
+          nextAttemptAt: retryable ? new Date(now.getTime() + retryDelayMs).toISOString() : null,
+          error: error?.message || "Incremental analysis failed.",
+          retryable,
+        });
+      } catch (persistenceError: any) {
+        console.error("Could not persist incremental analysis failure state:", persistenceError?.message || persistenceError);
+      }
+    }
     throw error;
+  } finally {
+    if (leaseHeartbeat) clearInterval(leaseHeartbeat);
   }
 }
 
@@ -517,40 +685,66 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
 export async function recoverQueuedIncrementalAnalyses() {
   let projects: Array<Record<string, any>>;
   try {
-    projects = await listAllProjects(100);
-  } catch {
+    projects = await listAllProjects(5000);
+  } catch (error: any) {
+    console.warn("Could not scan projects for recoverable analysis jobs:", error?.message || error);
     return 0;
   }
 
   let recovered = 0;
+  const now = Date.now();
 
   for (const project of projects) {
     const jobs = Array.isArray(project.analysisJobs) ? project.analysisJobs : [];
 
     for (const job of jobs) {
-      if (job.mode !== "incremental" || job.status !== "queued" || !job.projectId || !job.ownerId) continue;
+      if (!isRecoverableIncrementalJob(job, now)) continue;
+
+      const projectId = String(job.projectId || project.id || "");
+      const jobId = String(job.id || "");
+      if (!projectId || !jobId) continue;
+
+      if (ACTIVE_JOB_STATUSES.has(String(job.status))) {
+        await updateProjectDoc(projectId, (current) => {
+          if (!current) return null;
+          const currentJobs = Array.isArray(current.analysisJobs) ? current.analysisJobs : [];
+          const currentJob = currentJobs.find((item: any) => item.id === jobId);
+          if (!currentJob || !ACTIVE_JOB_STATUSES.has(String(currentJob.status))) return current;
+          const leaseExpiresAt = Date.parse(String(currentJob.leaseExpiresAt || ""));
+          if (Number.isFinite(leaseExpiresAt) && leaseExpiresAt > Date.now()) return current;
+
+          const recoveredJob = {
+            ...currentJob,
+            status: "queued",
+            workerId: null,
+            leaseExpiresAt: null,
+            heartbeatAt: new Date().toISOString(),
+            nextAttemptAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            error: currentJob.error || "Recovered after the previous worker stopped unexpectedly.",
+          };
+          return {
+            ...current,
+            analysisJobs: compactAnalysisJobs([
+              recoveredJob,
+              ...currentJobs.filter((item: any) => item.id !== jobId),
+            ]),
+          };
+        });
+      }
 
       const input: IncrementalInput & { jobId: string } = {
-        jobId: job.id,
-        projectId: String(job.projectId || project.id),
+        jobId,
+        projectId,
         ownerId: String(job.ownerId),
         branch: String(job.branch || project.branch || project.defaultBranch || ""),
-        changedFiles: Array.isArray(job.changedFiles) ? job.changedFiles.filter((v: any) => typeof v === "string") : [],
-        removedFiles: Array.isArray(job.removedFiles) ? job.removedFiles.filter((v: any) => typeof v === "string") : [],
+        changedFiles: Array.isArray(job.changedFiles) ? job.changedFiles.filter((value: any) => typeof value === "string") : [],
+        removedFiles: Array.isArray(job.removedFiles) ? job.removedFiles.filter((value: any) => typeof value === "string") : [],
         commitSha: typeof job.commitSha === "string" && job.commitSha ? job.commitSha : undefined,
         deliveryId: job.id,
       };
 
-      const previous = projectQueues.get(input.projectId) || Promise.resolve();
-      const task = previous
-        .catch(() => undefined)
-        .then(() => runIncrementalAnalysis(input))
-        .catch((error) => console.warn("Recovered incremental analysis failed:", error?.message));
-      projectQueues.set(input.projectId, task);
-      recovered += 1;
-      void task.finally(() => {
-        if (projectQueues.get(input.projectId) === task) projectQueues.delete(input.projectId);
-      });
+      if (scheduleIncrementalAnalysis(input)) recovered += 1;
     }
   }
 
