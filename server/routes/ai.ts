@@ -4,7 +4,7 @@ import { requireGitHubUser, type AuthenticatedRequest } from "../auth.js";
 import { loadProjectContext } from "../projectContext.js";
 import { getGitHubToken } from "../githubSession.js";
 import { parseGitHubRepo } from "../services/githubService.js";
-import { isSensitiveFilePath, redactSecrets } from "../services/sensitiveFileFilter.js";
+import { isSensitiveFilePath, redactSecrets, sanitizeAIData, sanitizeRepoRelativePath } from "../services/sensitiveFileFilter.js";
 
 export const aiRouter = Router();
 
@@ -16,6 +16,20 @@ function resolveRequestGitHubToken(req: AuthenticatedRequest): string | undefine
   return undefined;
 }
 
+function sanitizeChangedFile(file: any, patchLimit = 12000): Record<string, any> | null {
+  const filePath = sanitizeRepoRelativePath(String(file?.filename || ""));
+  if (!filePath || isSensitiveFilePath(filePath)) return null;
+
+  return {
+    path: filePath,
+    status: typeof file?.status === "string" ? file.status : "changed",
+    additions: typeof file?.additions === "number" ? file.additions : undefined,
+    deletions: typeof file?.deletions === "number" ? file.deletions : undefined,
+    patch: typeof file?.patch === "string"
+      ? redactSecrets(file.patch).slice(0, patchLimit)
+      : undefined,
+  };
+}
 
 // Endpoint: Why? Engine
 aiRouter.post("/why", requireGitHubUser, async (req: AuthenticatedRequest, res) => {
@@ -23,9 +37,9 @@ aiRouter.post("/why", requireGitHubUser, async (req: AuthenticatedRequest, res) 
   const uid = req.user?.uid || "github-user";
   const context = projectId ? await loadProjectContext(String(projectId), uid) : null;
   if (!context) return res.status(404).json({ error: "Project not found or not owned by the current user." });
-  const projectContext: any = context.project;
-  const recentEvents = context.timeline;
-  const dependencies = context.graphNodes.filter((node: any) => node.type === "dependency").map((node: any) => node.label);
+  const projectContext: any = sanitizeAIData(context.project);
+  const recentEvents = sanitizeAIData(context.timeline);
+  const dependencies = sanitizeAIData(context.graphNodes.filter((node: any) => node.type === "dependency").map((node: any) => node.label));
 
   if (!nodeName) {
     return res.status(400).json({ error: "nodeName is required" });
@@ -133,9 +147,9 @@ ${JSON.stringify((context as any).memoryEntries || [], null, 2)}
 
 Entity Evidence:
 ${JSON.stringify({
-  node: node || null,
-  fileHistory,
-  focusedFileContent: focusedFileContent || null,
+  node: sanitizeAIData(node) || null,
+  fileHistory: sanitizeAIData(fileHistory),
+  focusedFileContent: redactSecrets(focusedFileContent) || null,
 }, null, 2)}
 
 Dependencies:
@@ -228,11 +242,22 @@ aiRouter.post("/ask", requireGitHubUser, async (req: AuthenticatedRequest, res) 
   const graphNodes = context.graphNodes;
   const graphEdges = context.graphEdges;
 
+  const rawFocusPath = focusContext && typeof focusContext === "object" && focusContext.path
+    ? String(focusContext.path)
+    : undefined;
+  const safeFocusPath = rawFocusPath ? sanitizeRepoRelativePath(rawFocusPath) : undefined;
+  if (rawFocusPath && !safeFocusPath) {
+    return res.status(400).json({ error: "The focused file path is invalid." });
+  }
+  if (safeFocusPath && isSensitiveFilePath(safeFocusPath)) {
+    return res.status(403).json({ error: "Sensitive repository files cannot be sent to AI analysis." });
+  }
+
   const requestedFocus = focusContext && typeof focusContext === "object"
     ? {
-        type: focusContext.type,
-        label: String(focusContext.label || ""),
-        path: focusContext.path ? String(focusContext.path) : undefined,
+        type: typeof focusContext.type === "string" ? focusContext.type : "file",
+        label: redactSecrets(String(focusContext.label || "")),
+        path: safeFocusPath,
       }
     : null;
 
@@ -258,7 +283,7 @@ aiRouter.post("/ask", requireGitHubUser, async (req: AuthenticatedRequest, res) 
         if (typeof body?.content === "string") {
           normalizedFocus = {
             ...requestedFocus,
-            content: Buffer.from(body.content.replace(/\n/g, ""), "base64").toString("utf8").slice(0, 24000),
+            content: redactSecrets(Buffer.from(body.content.replace(/\n/g, ""), "base64").toString("utf8")).slice(0, 24000),
             sha: body.sha || null,
           };
         }
@@ -282,7 +307,7 @@ aiRouter.post("/ask", requireGitHubUser, async (req: AuthenticatedRequest, res) 
         .slice(-10)
         .map((item: any) => ({
           role: item.role,
-          content: String(item.content || "").slice(0, 4000),
+          content: redactSecrets(String(item.content || "")).slice(0, 4000),
         }))
     : [];
 
@@ -321,14 +346,14 @@ Return JSON only:
       : []
   );
 
-  const relevantGraphNodes = graphNodes
+  const relevantGraphNodes = sanitizeAIData(graphNodes
     .filter((node: any) => !focusNodeIds.size || focusNodeIds.has(node.id))
-    .slice(0, 60);
+    .slice(0, 60));
 
   const relevantGraphNodeIds = new Set(relevantGraphNodes.map((node: any) => node.id));
-  const relevantGraphEdges = graphEdges
+  const relevantGraphEdges = sanitizeAIData(graphEdges
     .filter((edge: any) => relevantGraphNodeIds.has(edge.from) || relevantGraphNodeIds.has(edge.to))
-    .slice(0, 100);
+    .slice(0, 100));
 
   const focusTerms = [
     normalizedFocus?.label,
@@ -355,17 +380,17 @@ Return JSON only:
     return focusTerms.reduce((score, term) => score + (term && haystack.includes(term) ? 1 : 0), 0);
   };
 
-  const relevantTimeline = [...(timeline || [])]
+  const relevantTimeline = sanitizeAIData([...(timeline || [])]
     .sort((a: any, b: any) => relevanceScore(b) - relevanceScore(a))
-    .slice(0, 16);
+    .slice(0, 16));
 
-  const relevantInsights = [...(insights || [])]
+  const relevantInsights = sanitizeAIData([...(insights || [])]
     .sort((a: any, b: any) => relevanceScore(b) - relevanceScore(a))
-    .slice(0, 10);
+    .slice(0, 10));
 
-  const relevantMemory = [...((context as any).memoryEntries || [])]
+  const relevantMemory = sanitizeAIData([...((context as any).memoryEntries || [])]
     .sort((a: any, b: any) => relevanceScore(b) - relevanceScore(a))
-    .slice(0, 16);
+    .slice(0, 16));
 
   const projectContextForAI = {
     id: projectContext?.id,
@@ -396,11 +421,12 @@ Return JSON only:
     conversationHistory: recentHistory,
   };
 
+  const safeContextPayload = sanitizeAIData(contextPayload);
   const prompt = `User Question:
-${question}
+${redactSecrets(question)}
 
 Repository intelligence context:
-${JSON.stringify(contextPayload, null, 2)}
+${JSON.stringify(safeContextPayload, null, 2)}
 
 Answer the user's question using the repository evidence above. Keep the answer focused on what can actually be established.`;
 
@@ -449,6 +475,11 @@ aiRouter.post("/change-analysis", requireGitHubUser, async (req: AuthenticatedRe
   const context = projectId ? await loadProjectContext(String(projectId), uid) : null;
   if (!context) return res.status(404).json({ error: "Project not found or not owned by the current user." });
   if (!sha && !path) return res.status(400).json({ error: "sha or path is required." });
+  const requestedFilePath = path ? sanitizeRepoRelativePath(String(path)) : null;
+  if (path && !requestedFilePath) return res.status(400).json({ error: "A valid repository-relative file path is required." });
+  if (requestedFilePath && isSensitiveFilePath(requestedFilePath)) {
+    return res.status(403).json({ error: "Sensitive repository files cannot be sent to AI analysis." });
+  }
 
   const project: any = context.project;
   const parsedRepo = parseGitHubRepo(String(project.repository || ""));
@@ -487,13 +518,9 @@ aiRouter.post("/change-analysis", requireGitHubUser, async (req: AuthenticatedRe
         const pullFiles = await filesRes.json();
         if (!Array.isArray(pullFiles) || pullFiles.length === 0) break;
 
-        files.push(...pullFiles.map((file: any) => ({
-          path: file.filename,
-          status: file.status,
-          additions: file.additions,
-          deletions: file.deletions,
-          patch: typeof file.patch === "string" ? file.patch.slice(0, 12000) : undefined,
-        })));
+        files.push(...pullFiles
+          .map((file: any) => sanitizeChangedFile(file, 12000))
+          .filter((file: any): file is Record<string, any> => Boolean(file)));
 
         if (pullFiles.length < 100) break;
       }
@@ -510,13 +537,9 @@ aiRouter.post("/change-analysis", requireGitHubUser, async (req: AuthenticatedRe
       if (!commitRes.ok) return res.status(commitRes.status).json({ error: `GitHub commit lookup failed (${commitRes.status}).` });
       subject = await commitRes.json();
       files = Array.isArray(subject?.files)
-        ? subject.files.map((file: any) => ({
-            path: file.filename,
-            status: file.status,
-            additions: file.additions,
-            deletions: file.deletions,
-            patch: typeof file.patch === "string" ? file.patch.slice(0, 12000) : undefined,
-          }))
+        ? subject.files
+            .map((file: any) => sanitizeChangedFile(file, 12000))
+            .filter((file: any): file is Record<string, any> => Boolean(file))
         : [];
       history = (context.timeline || []).filter((event: any) =>
         event?.metadata?.fullSha === sha ||
@@ -524,14 +547,14 @@ aiRouter.post("/change-analysis", requireGitHubUser, async (req: AuthenticatedRe
       );
     } else {
       const ref = String(project.branch || project.defaultBranch || "");
-      const encodedPath = String(path).split("/").map(encodeURIComponent).join("/");
+      const encodedPath = String(requestedFilePath).split("/").map(encodeURIComponent).join("/");
       const [fileRes, historyRes] = await Promise.all([
         fetch(
           `https://api.github.com/repos/${parsedRepo.owner}/${parsedRepo.repo}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`,
           { headers: ghHeaders }
         ),
         fetch(
-          `https://api.github.com/repos/${parsedRepo.owner}/${parsedRepo.repo}/commits?path=${encodeURIComponent(String(path))}&sha=${encodeURIComponent(ref)}&per_page=12`,
+          `https://api.github.com/repos/${parsedRepo.owner}/${parsedRepo.repo}/commits?path=${encodeURIComponent(String(requestedFilePath))}&sha=${encodeURIComponent(ref)}&per_page=12`,
           { headers: ghHeaders }
         ),
       ]);
@@ -540,12 +563,12 @@ aiRouter.post("/change-analysis", requireGitHubUser, async (req: AuthenticatedRe
       if (historyRes.ok) history = await historyRes.json();
 
       subject = {
-        path: String(path),
+        path: String(requestedFilePath),
         sha: file?.sha || null,
-        title: `File history: ${path}`,
+        title: `File history: ${requestedFilePath}`,
       };
       files = [{
-        path: String(path),
+        path: String(requestedFilePath),
         status: "current",
         additions: undefined,
         deletions: undefined,
@@ -557,7 +580,9 @@ aiRouter.post("/change-analysis", requireGitHubUser, async (req: AuthenticatedRe
     const directlyAffectedNodeIds = new Set<string>();
 
     for (const node of context.graphNodes || []) {
-      if (node.filePath && changedPaths.has(node.filePath)) directlyAffectedNodeIds.add(node.id);
+      if (node.filePath && !isSensitiveFilePath(String(node.filePath)) && changedPaths.has(node.filePath)) {
+        directlyAffectedNodeIds.add(node.id);
+      }
     }
 
     const affectedNodeIds = new Set<string>(directlyAffectedNodeIds);
@@ -593,7 +618,7 @@ aiRouter.post("/change-analysis", requireGitHubUser, async (req: AuthenticatedRe
       return `${from} → ${to}${edge.label ? ` (${edge.label})` : ""}`;
     });
 
-    const evidence = {
+    const evidence = sanitizeAIData({
       subject: {
         type: pullRequestNumber ? "pull_request" : sha ? "commit" : "file",
         id: String(pullRequestNumber || sha || path),
@@ -618,8 +643,8 @@ aiRouter.post("/change-analysis", requireGitHubUser, async (req: AuthenticatedRe
       affectedNodes,
       relationships: relationshipEdges,
       history,
-      question: typeof question === "string" ? question : null,
-    };
+      question: typeof question === "string" ? redactSecrets(question) : null,
+    });
 
     const systemPrompt = `You are AFTER's Change Analysis engine.
 Analyze only the concrete change evidence supplied by the repository.
@@ -691,9 +716,9 @@ aiRouter.post("/analyze-insights", requireGitHubUser, async (req: AuthenticatedR
   const uid = req.user?.uid || "github-user";
   const context = projectId ? await loadProjectContext(String(projectId), uid) : null;
   if (!context) return res.status(404).json({ error: "Project not found or not owned by the current user." });
-  const project = context.project;
-  const events = context.timeline;
-  const components = context.graphNodes;
+  const project = sanitizeAIData(context.project);
+  const events = sanitizeAIData(context.timeline);
+  const components = sanitizeAIData(context.graphNodes);
 
   // If there is no project or topology data, return empty results immediately
   if (!project || (!components?.length && !events?.length)) {
@@ -782,7 +807,7 @@ aiRouter.post("/structure-experiment", requireGitHubUser, async (req: Authentica
   const uid = req.user?.uid || "github-user";
   const context = projectId ? await loadProjectContext(String(projectId), uid) : null;
   if (!context) return res.status(404).json({ error: "Project not found or not owned by the current user." });
-  const projectContext: any = context.project;
+  const projectContext: any = sanitizeAIData(context.project);
 
   if (!objective) {
     return res.status(400).json({ error: "objective is required" });
@@ -807,9 +832,9 @@ Respond with JSON:
   "requiresProductionApproval": true
 }`;
 
-  const prompt = `Objective: "${objective}"
+  const prompt = `Objective: "${redactSecrets(String(objective))}"
 Project Context:
-${JSON.stringify(projectContext || {}, null, 2)}`;
+${JSON.stringify(sanitizeAIData(projectContext || {}), null, 2)}`;
 
   try {
     const rawText = await generateContentWithFallback({
