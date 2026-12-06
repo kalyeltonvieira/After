@@ -475,10 +475,12 @@ export function RepositoryPage() {
       });
       setLoadedTreeDirs((current) => new Set(current).add(path));
     } catch (error) {
-      toast.error(
-        isPt ? "Não foi possível abrir a pasta" : "Could not open folder",
-        error instanceof Error ? error.message : String(error),
-      );
+      if (treeLoadId === tabLoadIdRef.current) {
+        toast.error(
+          isPt ? "Não foi possível abrir a pasta" : "Could not open folder",
+          error instanceof Error ? error.message : String(error),
+        );
+      }
     } finally {
       setLoadingTreeDirs((current) => {
         const next = new Set(current);
@@ -517,13 +519,15 @@ export function RepositoryPage() {
       const history = await request(
         `/api/repository/file-history?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(selectedFile)}&ref=${encodeURIComponent(currentProject.branch)}&per_page=12`
       );
-      if (fileLoadId !== fileLoadIdRef.current || selectedFile !== filePath || data.file?.path !== filePath || currentProject?.branch !== branch) return;
+      if (fileLoadId !== fileLoadIdRef.current || currentProject?.branch !== branch) return;
       setData((previous: any) => ({ ...previous, fileHistory: Array.isArray(history.commits) ? history.commits : [] }));
       setShowFileHistory(true);
     } catch (error) {
-      toast.error(isPt ? "Falha ao carregar histórico" : "Could not load file history", error instanceof Error ? error.message : String(error));
+      if (fileLoadId === fileLoadIdRef.current) {
+        toast.error(isPt ? "Falha ao carregar histórico" : "Could not load file history", error instanceof Error ? error.message : String(error));
+      }
     } finally {
-      setFileHistoryLoading(false);
+      if (fileLoadId === fileLoadIdRef.current) setFileHistoryLoading(false);
     }
   };
 
@@ -895,8 +899,7 @@ export function RepositoryPage() {
     .filter((item: any) => {
       const query = search.trim().toLowerCase();
       return !query || String(item.path).toLowerCase().includes(query);
-    })
-    .slice(0, 600);
+    });
 
   const treeRows = useMemo(() => {
     const sourceItems = Array.isArray(data.tree) ? data.tree : [];
@@ -1012,6 +1015,10 @@ export function RepositoryPage() {
     };
   }, [codeLines.length, codeHeaderHeight, codeScrollTop]);
   const visibleTreeRows = useMemo(() => treeRows.slice(0, treeRowLimit), [treeRows, treeRowLimit]);
+  const graphNodeById = useMemo(
+    () => new Map((graphNodes || []).map((node: any) => [node.id, node])),
+    [graphNodes]
+  );
   const selectedNodeIds = useMemo(
     () => new Set((graphNodes || []).filter((node: any) => node.filePath === data.file?.path).map((node: any) => node.id)),
     [graphNodes, data.file?.path]
@@ -1023,16 +1030,16 @@ export function RepositoryPage() {
   const fileDependencies = useMemo(
     () => (graphEdges || [])
       .filter((edge: any) => selectedNodeIds.has(edge.from) && edge.label === "imports")
-      .map((edge: any) => (graphNodes || []).find((node: any) => node.id === edge.to))
+      .map((edge: any) => graphNodeById.get(edge.to))
       .filter(Boolean),
-    [graphEdges, graphNodes, selectedNodeIds]
+    [graphEdges, graphNodeById, selectedNodeIds]
   );
   const fileDependents = useMemo(
     () => (graphEdges || [])
       .filter((edge: any) => selectedNodeIds.has(edge.to) && edge.label === "imports")
-      .map((edge: any) => (graphNodes || []).find((node: any) => node.id === edge.from))
+      .map((edge: any) => graphNodeById.get(edge.from))
       .filter(Boolean),
-    [graphEdges, graphNodes, selectedNodeIds]
+    [graphEdges, graphNodeById, selectedNodeIds]
   );
   const compare = data.compare;
 
