@@ -8,8 +8,6 @@ import { getGitHubToken, getPersistentGitHubToken, readEncryptedGitHubTokenCooki
 import { parseGitHubRepo, getCompleteRepositoryTree, getGitBlobContent } from "../services/githubService.js";
 import { analyzeSource } from "../services/codeAnalyzer.js";
 import crypto from "node:crypto";
-import fs from "node:fs/promises";
-import pathModule from "node:path";
 import { isSensitiveFilePath, sanitizeRepoRelativePath } from "../services/sensitiveFileFilter.js";
 import { createGitHubBranch, deleteGitHubBranch } from "../services/githubMutations.js";
 
@@ -277,8 +275,12 @@ repositoryRouter.get("/file", async (req: AuthenticatedRequest, res) => {
           const content = bytes.toString("utf8");
           return res.json({ path, ref, size: body.size ?? content.length, sha: body.sha, content });
         }
-      } catch {
-        // If 404 or rate-limited, continue to next ref or raw fetch
+      } catch (error: any) {
+        // Permission and rate-limit failures must never be bypassed by another source.
+        if ([401, 403, 429].includes(Number(error?.status)) || /rate limit/i.test(error?.message || "")) {
+          throw error;
+        }
+        // A missing file/ref may be checked against the next candidate ref.
       }
     }
 
@@ -294,6 +296,12 @@ repositoryRouter.get("/file", async (req: AuthenticatedRequest, res) => {
             ...(token ? { Authorization: `token ${token}` } : {}),
           },
         });
+        if (!rawRes.ok && [401, 403, 429].includes(rawRes.status)) {
+          throw Object.assign(
+            new Error(`GitHub raw content access failed (${rawRes.status}).`),
+            { status: rawRes.status }
+          );
+        }
         if (rawRes.ok) {
           const bytes = Buffer.from(await rawRes.arrayBuffer());
           const content = isBinaryFilePath(path) ? "" : bytes.toString("utf8");
@@ -309,8 +317,9 @@ repositoryRouter.get("/file", async (req: AuthenticatedRequest, res) => {
             });
           }
         }
-      } catch {
-        // Continue to next ref
+      } catch (error: any) {
+        if ([401, 403, 429].includes(Number(error?.status))) throw error;
+        // Continue only for missing refs/files or transient raw-content failures.
       }
     }
 
@@ -332,20 +341,8 @@ repositoryRouter.get("/file", async (req: AuthenticatedRequest, res) => {
       }
     }
 
-    // 4. Check if the file exists on the local repository filesystem
-    try {
-      const localPath = pathModule.resolve(process.cwd(), path);
-      if (localPath.startsWith(process.cwd())) {
-        const stat = await fs.stat(localPath);
-        if (stat.isFile()) {
-          const content = await fs.readFile(localPath, "utf8");
-          return res.json({ path, ref: "local", size: stat.size, sha: "local_disk", content });
-        }
-      }
-    } catch {
-      // Not local
-    }
-
+    // Repository contents must come only from the connected GitHub repository.
+    // Never read from the host working directory or expose files from the AFTER server.
     return res.status(404).json({
       error: `File '${path}' was not found in repository ${parsed.owner}/${parsed.repo} at ref '${requestedRef || project.branch || "HEAD"}'.`,
       path,
