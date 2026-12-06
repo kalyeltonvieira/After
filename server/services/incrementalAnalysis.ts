@@ -7,6 +7,7 @@ import { persistGraphSnapshot } from "./graphStore.js";
 import { analyzeSource } from "./codeAnalyzer.js";
 import { fileGraphNodeId, symbolGraphNodeId } from "./graphIds.js";
 import { createDependencyResolver } from "./dependencyResolver.js";
+import { parseManifestDependencies } from "./manifestDependencies.js";
 
 type IncrementalInput = {
   projectId: string;
@@ -135,7 +136,7 @@ async function fetchChangedFiles(owner: string, repo: string, ref: string, paths
   const resolverConfigFiles = new Map<string, string>();
   const configItems = tree.tree.filter((item: any) =>
     item.type === "blob" &&
-    /(^|\/)(tsconfig[^/]*\.json|jsconfig\.json|package\.json|go\.mod|Cargo\.toml|(?:vite|vitest|webpack|rollup)\.config\.[cm]?[jt]sx?)$/i.test(String(item.path))
+    /(^|\/)(tsconfig[^/]*\.json|jsconfig\.json|package\.json|go\.mod|Cargo\.toml|pom\.xml|build\.gradle(?:\.kts)?|libs\.versions\.toml|(?:vite|vitest|webpack|rollup)\.config\.[cm]?[jt]sx?)$/i.test(String(item.path))
   ).slice(0, 100);
   await Promise.all(configItems.map(async (item: any) => {
     try {
@@ -402,6 +403,7 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
         const analysis = analyzeSource(path, source);
         if (analysis.packageName) parent.packageName = analysis.packageName;
         else delete parent.packageName;
+        parent.externalImports = analysis.imports.map(({ specifier, kind }) => ({ specifier, kind }));
         const symbols = analysis.symbols.slice(0, 24).map((symbol) => {
           const graphType = symbol.type === "variable" && /\.(tsx|jsx)$/i.test(path) && /^[A-Z]/.test(symbol.name)
             ? "component"
@@ -436,6 +438,39 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
 
     await setJob(input.projectId, input.jobId, { status: "analyzing", updatedAt: new Date().toISOString() });
 
+    const manifestDependencies = parseManifestDependencies(fetchedRepositoryData.resolverConfigFiles);
+    const expectedManifestDependencyIds = new Set(manifestDependencies.map((dependency) => dependency.id));
+    for (let index = nodes.length - 1; index >= 0; index -= 1) {
+      const node = nodes[index];
+      if ((node.ecosystem === "rust" || node.ecosystem === "java") && !expectedManifestDependencyIds.has(String(node.id))) {
+        nodes.splice(index, 1);
+      }
+    }
+    for (const dependency of manifestDependencies) {
+      const existing = nodes.find((node: any) => node.id === dependency.id);
+      const manifestNode = {
+        id: dependency.id,
+        label: dependency.version ? `${dependency.name}@${dependency.version}` : dependency.name,
+        type: "dependency",
+        category: "external",
+        status: "monitored",
+        changesCount: 0,
+        dependency: dependency.id,
+        dependencyName: dependency.name,
+        ecosystem: dependency.ecosystem,
+        version: dependency.version,
+        dependencyScope: dependency.scope,
+        manifestPath: dependency.manifestPath,
+        filePath: dependency.manifestPath,
+        configKey: dependency.scope,
+        sourceKind: dependency.sourceKind,
+        packagePrefixes: dependency.packagePrefixes,
+        description: `${dependency.ecosystem} dependency declared in ${dependency.manifestPath} (${dependency.scope}).`,
+      };
+      if (existing) Object.assign(existing, manifestNode);
+      else nodes.push(manifestNode);
+    }
+
     const nodesByPath = new Map<string, any>();
     for (const node of nodes) if (node.filePath && !node.parentId) nodesByPath.set(String(node.filePath), node);
     const dependencyByName = new Map(nodes.filter((node: any) => node.type === "dependency").map((node: any) => [String(node.dependency), node]));
@@ -448,6 +483,7 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
       dependencies: dependencyByName.keys(),
       configFiles: fetchedRepositoryData.resolverConfigFiles,
       javaPackages,
+      externalDependencies: manifestDependencies,
     });
 
     for (const [path, source] of sourceContents) {
@@ -475,6 +511,27 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
               evidence: path + " imports " + imported.specifier + " (" + resolution.name + ")",
             });
           }
+        }
+      }
+    }
+
+    // Rebuild manifest dependency edges from import snapshots stored on file nodes.
+    // This also links newly declared dependencies without refetching unchanged source files.
+    for (const from of nodesByPath.values()) {
+      if (!Array.isArray(from.externalImports)) continue;
+      for (const imported of from.externalImports) {
+        if (!imported || imported.kind === "package") continue;
+        const resolutions = dependencyResolver.resolveAll(String(from.filePath), String(imported.specifier || ""), imported.kind);
+        for (const resolution of resolutions) {
+          if (resolution.kind !== "dependency" || resolution.via !== "manifest") continue;
+          const dependency = dependencyByName.get(resolution.name);
+          if (!dependency) continue;
+          edges.push({
+            from: from.id,
+            to: dependency.id,
+            label: "imports",
+            evidence: String(from.filePath) + " imports " + imported.specifier + " (" + dependency.ecosystem + " dependency " + dependency.dependencyName + ").",
+          });
         }
       }
     }
