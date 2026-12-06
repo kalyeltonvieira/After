@@ -110,3 +110,30 @@ test("Java analyzer ignores methods and classes inside comments and text blocks"
   assert.ok(result.symbols.some((item) => item.name === "realMethod" && item.type === "function"));
   assert.ok(!result.symbols.some((item) => /CommentedOut|fake|TextBlockFake|pretend/.test(item.name)));
 });
+
+
+test("Rust analyzer records external module declarations as graph imports", () => {
+  const result = analyzeSource("src/lib.rs", [
+    "mod models;",
+    "pub use crate::models::User;",
+    "mod routes;",
+  ].join("\n"));
+
+  assert.ok(result.imports.some((item) => item.specifier === "models" && item.kind === "module"));
+  assert.ok(result.imports.some((item) => item.specifier === "routes" && item.kind === "module"));
+  assert.ok(result.imports.some((item) => item.specifier === "crate::models::User" && item.kind === "import"));
+});
+
+test("Java analyzer exposes package membership and distinguishes static imports", () => {
+  const result = analyzeSource("src/main/java/com/acme/UserService.java", [
+    "package com.acme.service;",
+    "import com.acme.domain.User;",
+    "import static com.acme.domain.User.create;",
+    "public class UserService {}",
+  ].join("\n"));
+
+  assert.equal(result.packageName, "com.acme.service");
+  assert.ok(result.imports.some((item) => item.specifier === "com.acme.service" && item.kind === "package"));
+  assert.ok(result.imports.some((item) => item.specifier === "com.acme.domain.User" && item.kind === "import"));
+  assert.ok(result.imports.some((item) => item.specifier === "com.acme.domain.User.create" && item.kind === "static-import"));
+});
