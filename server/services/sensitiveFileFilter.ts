@@ -83,7 +83,7 @@ const CONTENT_SECRET_PATTERNS = [
   /AKIA[0-9A-Z]{16}/g,
   /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----/g,
   /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----/g,
-  /((?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key|password|passwd|authorization)\s*[:=]\s*)(["']?)[^\s"',;]{8,}/gi,
+  /((?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|secret|credential|token|password|passwd|pwd|authorization|private[_-]?key|signing[_-]?key|database[_-]?url|dsn)\s*[:=]\s*)(["']?)[^\s"',;]{8,}/gi,
   /(Bearer\s+)[A-Za-z0-9._~+/-]{16,}/gi,
   /(\b[a-z][a-z0-9+.-]*:\/\/[^:\s/@]+:)[^@\s/]+(@)/gi,
 ];
