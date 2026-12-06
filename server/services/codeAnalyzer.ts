@@ -348,67 +348,6 @@ function pythonAnalyze(path: string, source: string): CodeAnalysis {
   };
 }
 
-function goAnalyze(path: string, source: string): CodeAnalysis {
-  const symbols: CodeSymbol[] = [];
-  const imports: CodeImport[] = [];
-  const exports: string[] = [];
-  const lines = source.split("\n");
-
-  lines.forEach((lineText, idx) => {
-    const lineNum = idx + 1;
-    // func (r *Receiver) Method() or func Function()
-    const funcMatch = lineText.match(/^func\s+(?:\([^)]+\)\s*)?([A-Za-z_]\w*)\s*\(/);
-    if (funcMatch) {
-      const name = funcMatch[1];
-      const isExported = /^[A-Z]/.test(name);
-      symbols.push({
-        name,
-        type: "function",
-        line: lineNum,
-        endLine: lineNum,
-        exported: isExported,
-      });
-      if (isExported) exports.push(name);
-    }
-
-    // type StructName struct / interface
-    const typeMatch = lineText.match(/^type\s+([A-Za-z_]\w*)\s+(struct|interface)/);
-    if (typeMatch) {
-      const name = typeMatch[1];
-      const isExported = /^[A-Z]/.test(name);
-      symbols.push({
-        name,
-        type: typeMatch[2] === "struct" ? "class" : "interface",
-        line: lineNum,
-        endLine: lineNum,
-        exported: isExported,
-      });
-      if (isExported) exports.push(name);
-    }
-
-    // import "path"
-    const importMatch = lineText.match(/^\s*(?:import\s+)?"([^"]+)"/);
-    if (importMatch && (lineText.includes("import") || idx < 30)) {
-      imports.push({ specifier: importMatch[1], line: lineNum, kind: "import" });
-    }
-  });
-
-  return {
-    path,
-    language: "Go",
-    parser: "go",
-    symbols: dedupe(symbols),
-    imports: dedupe(imports),
-    exports: dedupe(exports),
-    certainty: "KNOWN",
-    evidence: [
-      `Go structural AST analyzer parsed ${path}`,
-      `${symbols.length} functions and structs detected`,
-      `${imports.length} package imports found`,
-    ],
-  };
-}
-
 function maskGoCode(source: string): string {
   const output = source.split("");
   let state: "code" | "line-comment" | "block-comment" | "double" | "rune" | "raw" = "code";
