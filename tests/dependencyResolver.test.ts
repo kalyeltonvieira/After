@@ -371,3 +371,28 @@ test("resolves Java imports to Maven and Gradle dependencies by package prefix",
     via: "manifest",
   }]);
 });
+
+
+test("keeps Cargo package aliases resolvable by the alias used in Rust imports", () => {
+  const resolver = createDependencyResolver({
+    filePaths: ["src/lib.rs"],
+    externalDependencies: [{
+      id: "dep_rust_serde_alias",
+      ecosystem: "rust",
+      name: "serde-json",
+      dependency: "json_alias",
+      packageName: "serde_json",
+      version: "1.0",
+      scope: "production",
+      manifestPath: "Cargo.toml",
+      packagePrefixes: ["json_alias", "serde_json"],
+      sourceKind: "cargo",
+    }],
+  });
+
+  assert.deepEqual(resolver.resolveAll("src/lib.rs", "json_alias::Value", "import"), [{
+    kind: "dependency",
+    name: "dep_rust_serde_alias",
+    via: "manifest",
+  }]);
+});
