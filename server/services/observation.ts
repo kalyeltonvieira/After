@@ -13,12 +13,36 @@ export function normalizeBranchRef(value: string): string {
   return String(value || "").replace(/^refs\/heads\//, "").replace(/^refs\/tags\//, "");
 }
 
+function pushCommits(payload: any): any[] {
+  const commits = Array.isArray(payload?.commits) ? payload.commits.slice(-2048) : [];
+  return [...commits, ...(payload?.head_commit ? [payload.head_commit] : [])];
+}
+
+function collectPushPaths(payload: any, field: "added" | "modified" | "removed"): string[] {
+  const paths = new Set<string>();
+  for (const commit of pushCommits(payload)) {
+    const values = Array.isArray(commit?.[field]) ? commit[field] : [];
+    for (const value of values) {
+      if (typeof value !== "string") continue;
+      const normalized = value.trim();
+      if (!normalized || normalized.length > 1024 || normalized.includes("\0")) continue;
+      paths.add(normalized);
+      if (paths.size >= 5000) return [...paths];
+    }
+  }
+  return [...paths];
+}
+
 export function changedFilesFromPush(payload: any): string[] {
   return [...new Set([
-    ...(Array.isArray(payload?.head_commit?.modified) ? payload.head_commit.modified : []),
-    ...(Array.isArray(payload?.head_commit?.added) ? payload.head_commit.added : []),
-    ...(Array.isArray(payload?.head_commit?.removed) ? payload.head_commit.removed : []),
-  ].filter((value: any) => typeof value === "string" && Boolean(value.trim())))];
+    ...collectPushPaths(payload, "modified"),
+    ...collectPushPaths(payload, "added"),
+    ...collectPushPaths(payload, "removed"),
+  ])].slice(0, 5000);
+}
+
+export function removedFilesFromPush(payload: any): string[] {
+  return collectPushPaths(payload, "removed");
 }
 
 function branchCandidates(eventName: string, payload: any): string[] {

@@ -8,6 +8,10 @@ import { analyzeSource } from "./codeAnalyzer.js";
 import { fileGraphNodeId, symbolGraphNodeId } from "./graphIds.js";
 import { createDependencyResolver } from "./dependencyResolver.js";
 import { parseManifestDependencies } from "./manifestDependencies.js";
+import {
+  runAutomaticDependencySecurityScan,
+  shouldRunAutomaticDependencySecurityScan,
+} from "./securityVulnerabilityAutomation.js";
 
 type IncrementalInput = {
   projectId: string;
@@ -753,6 +757,20 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
       updatedAt: now,
     }, { merge: true });
 
+    let securityScanSummary = "";
+    const securityChangedFiles = [...changed, ...removed];
+    if (shouldRunAutomaticDependencySecurityScan(securityChangedFiles)) {
+      const securityResult = await runAutomaticDependencySecurityScan({
+        projectId: input.projectId,
+        ownerId: input.ownerId,
+        branch: normalizeBranchRef(String(ref || "")),
+        commitSha: String(input.commitSha || ""),
+      });
+      securityScanSummary = securityResult.skippedAsDuplicate
+        ? " Automatic dependency security scan already completed for this commit."
+        : " Automatic dependency security scan completed with " + securityResult.findingCount + " finding(s).";
+    }
+
     await setJob(input.projectId, input.jobId, {
       status: "completed",
       completedAt: now,
@@ -761,7 +779,7 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
       leaseExpiresAt: null,
       heartbeatAt: now,
       nextAttemptAt: null,
-      summary: `Reprocessed ${changed.size} changed file(s) and updated the persisted Product Graph.`,
+      summary: `Reprocessed ${changed.size} changed file(s) and updated the persisted Product Graph.` + securityScanSummary,
     });
   } catch (error: any) {
     if (attemptCount > 0) {

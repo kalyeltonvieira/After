@@ -5,6 +5,7 @@ import { enqueueIncrementalAnalysis } from "../services/incrementalAnalysis.js";
 import { claimWebhookDelivery } from "../services/webhookDedupe.js";
 import {
   changedFilesFromPush,
+  removedFilesFromPush,
   matchingWatchTargets,
   normalizeBranchRef,
 } from "../services/observation.js";
@@ -238,9 +239,7 @@ export async function githubWebhookHandler(req: WebhookRequest, res: Response) {
 
     if (eventName === "push") {
       const branch = normalizeBranchRef(eventPayload.metadata?.ref || "");
-      const removedFiles = Array.isArray(payload?.head_commit?.removed)
-        ? payload.head_commit.removed.filter((file: any) => typeof file === "string")
-        : [];
+      const removedFiles = removedFilesFromPush(payload);
 
       if (branch && changedFiles.length + removedFiles.length > 0 && (!project.branch || project.branch === branch)) {
         try {
