@@ -27,6 +27,7 @@ import { analyzeSource } from "../services/codeAnalyzer.js";
 import { fileGraphNodeId, symbolGraphNodeId } from "../services/graphIds.js";
 import { createDependencyResolver } from "../services/dependencyResolver.js";
 import { parseManifestDependencies } from "../services/manifestDependencies.js";
+import { createDependencyFingerprint, scanManifestDependencies, type VulnerabilityDependencyInput } from "../services/osvVulnerabilityScanner.js";
 import { calculateImpact } from "../services/graphAnalysis.js";
 import {
   parseGitHubRepo,
@@ -731,6 +732,73 @@ projectsRouter.post("/impact", requireGitHubUser, async (req: AuthenticatedReque
 });
 
 
+
+function getVulnerabilityDependencies(graphNodes: any[]): VulnerabilityDependencyInput[] {
+  return graphNodes
+    .filter((node: any) => node?.type === "dependency" && (node.ecosystem === "rust" || node.ecosystem === "java"))
+    .map((node: any) => {
+      const name = String(node.dependencyName || node.name || node.label || node.id);
+      const coordinates = name.split(":");
+      return {
+        id: String(node.id),
+        ecosystem: node.ecosystem,
+        name,
+        dependency: typeof node.dependencyAlias === "string" ? node.dependencyAlias : undefined,
+        packageName: node.ecosystem === "rust" ? name : undefined,
+        groupId: node.ecosystem === "java" ? String(node.groupId || coordinates[0] || "") : undefined,
+        artifactId: node.ecosystem === "java" ? String(node.artifactId || coordinates[1] || "") : undefined,
+        version: typeof node.version === "string" ? node.version : null,
+        resolvedVersions: Array.isArray(node.resolvedVersions)
+          ? node.resolvedVersions.filter((value: any) => typeof value === "string")
+          : [],
+        scope: typeof node.dependencyScope === "string" ? node.dependencyScope : "unknown",
+        manifestPath: typeof node.manifestPath === "string" ? node.manifestPath : String(node.filePath || ""),
+      };
+    });
+}
+
+projectsRouter.get("/vulnerabilities", requireGitHubUser, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const projectId = validateProjectDocPath(req.query.projectId);
+    if (!projectId) return res.status(400).json({ error: "A valid, non-empty projectId is required." });
+    const context = await loadProjectContext(projectId, req.user?.uid || "github-user");
+    if (!context) return res.status(404).json({ error: "Project not found or not owned by the current user." });
+
+    const dependencies = getVulnerabilityDependencies(context.graphNodes);
+    const saved = context.project.vulnerabilityScan;
+    const scan = saved && typeof saved === "object"
+      ? { ...saved, stale: saved.dependencyFingerprint !== createDependencyFingerprint(dependencies) }
+      : null;
+    return res.json({ scan });
+  } catch (error: any) {
+    return res.status(500).json({ error: error?.message || "Failed to retrieve dependency vulnerability scan." });
+  }
+});
+
+projectsRouter.post("/vulnerabilities/scan", requireGitHubUser, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const projectId = validateProjectDocPath(req.body?.projectId);
+    if (!projectId) return res.status(400).json({ error: "A valid, non-empty projectId is required." });
+    const context = await loadProjectContext(projectId, req.user?.uid || "github-user");
+    if (!context) return res.status(404).json({ error: "Project not found or not owned by the current user." });
+
+    const dependencies = getVulnerabilityDependencies(context.graphNodes);
+    const report = await scanManifestDependencies(dependencies);
+    const scan = {
+      ...report,
+      branch: String(context.project.branch || context.project.defaultBranch || "unknown"),
+    };
+    await saveProjectDoc(projectId, {
+      vulnerabilityScan: scan,
+      updatedAt: new Date().toISOString(),
+    }, { merge: true });
+    return res.json({ scan });
+  } catch (error: any) {
+    console.error("OSV dependency scan failed:", error?.message || error);
+    return res.status(502).json({ error: error?.message || "Could not query OSV.dev for dependency vulnerabilities." });
+  }
+});
+
 // Real Repository Analysis Engine
 projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: AuthenticatedRequest, res) => {
   const { repository, branch: requestedBranch } = req.body || {};
@@ -1089,7 +1157,7 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
     // Read only repository configuration files needed for deterministic local import resolution.
     const resolverConfigFiles = new Map<string, string>();
     const resolverConfigCandidates = fileBlobs.filter((file) =>
-      /(^|\/)(tsconfig[^/]*\.json|jsconfig\.json|package\.json|go\.mod|Cargo\.toml|pom\.xml|build\.gradle(?:\.kts)?|libs\.versions\.toml|(?:vite|vitest|webpack|rollup)\.config\.[cm]?[jt]sx?)$/i.test(file.path)
+      /(^|\/)(tsconfig[^/]*\.json|jsconfig\.json|package\.json|go\.mod|Cargo\.toml|Cargo\.lock|pom\.xml|build\.gradle(?:\.kts)?|gradle\.lockfile|libs\.versions\.toml|(?:vite|vitest|webpack|rollup)\.config\.[cm]?[jt]sx?)$/i.test(file.path)
     );
     await Promise.all(resolverConfigCandidates.slice(0, 100).map(async (file) => {
       try {
@@ -1314,6 +1382,9 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
         configKey: dependency.scope,
         sourceKind: dependency.sourceKind,
         packagePrefixes: dependency.packagePrefixes,
+        resolvedVersions: dependency.resolvedVersions || [],
+        groupId: dependency.groupId,
+        artifactId: dependency.artifactId,
         description: `${dependency.ecosystem} dependency declared in ${dependency.manifestPath} (${dependency.scope}).`,
       });
     }

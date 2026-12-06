@@ -47,6 +47,42 @@ export interface ProjectNotification {
   evidence?: Record<string, any>;
 }
 
+export type VulnerabilitySeverity = "critical" | "high" | "medium" | "low" | "unknown";
+
+export interface DependencyVulnerabilityFinding {
+  dependencyId: string;
+  dependencyName: string;
+  ecosystem: "rust" | "java";
+  version: string;
+  scope: string;
+  manifestPath: string;
+  advisoryId: string;
+  aliases: string[];
+  summary: string;
+  details?: string;
+  severity: VulnerabilitySeverity;
+  publishedAt?: string;
+  modifiedAt?: string;
+  fixedVersions: string[];
+  url: string;
+  references: string[];
+}
+
+export interface VulnerabilityScanReport {
+  provider: "OSV.dev";
+  scannedAt: string;
+  dependencyFingerprint: string;
+  totalDependencies: number;
+  scannedDependencies: number;
+  scannedVersions: number;
+  skippedDependencies: number;
+  truncated: boolean;
+  stale?: boolean;
+  branch?: string;
+  skipped: Array<{ dependencyId: string; dependencyName: string; reason: string }>;
+  findings: DependencyVulnerabilityFinding[];
+}
+
 export interface Project {
   id: string;
   ownerId: string;
@@ -81,6 +117,7 @@ export interface Project {
   webhookConfigured?: boolean;
   analysisStatus?: "pending" | "completed" | "failed";
   analysisError?: string;
+  vulnerabilityScan?: VulnerabilityScanReport | null;
 }
 
 export interface ProjectEvent {

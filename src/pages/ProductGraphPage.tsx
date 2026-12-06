@@ -17,10 +17,12 @@ import {
   FlaskConical,
   Code2,
   CircleDot,
+  ShieldAlert,
+  RefreshCw,
 } from "lucide-react";
 import { useProject } from "../context/ProjectContext";
 import { useLanguage } from "../context/LanguageContext";
-import { GraphNode, NodeType } from "../types";
+import { GraphNode, NodeType, VulnerabilityScanReport } from "../types";
 import { StatusBadge } from "../components/StatusBadge";
 import { EmptyState } from "../components/EmptyState";
 
@@ -43,6 +45,9 @@ export function ProductGraphPage() {
   const [impactResult, setImpactResult] = useState<any>(null);
   const [graphZoom, setGraphZoom] = useState(0.85);
   const [focusGraph, setFocusGraph] = useState(false);
+  const [vulnerabilityScan, setVulnerabilityScan] = useState<VulnerabilityScanReport | null>(null);
+  const [securityScanning, setSecurityScanning] = useState(false);
+  const [securityError, setSecurityError] = useState<string | null>(null);
 
   useEffect(() => {
     if (graphNodes.length > 0 && (!selectedNode || !graphNodes.find((n) => n.id === selectedNode.id))) {
@@ -51,6 +56,50 @@ export function ProductGraphPage() {
       setSelectedNode(null);
     }
   }, [graphNodes]);
+
+
+  useEffect(() => {
+    let cancelled = false;
+    setVulnerabilityScan(null);
+    setSecurityError(null);
+    if (!currentProject?.id) return;
+    const loadScan = async () => {
+      try {
+        const response = await fetch("/api/projects/vulnerabilities?projectId=" + encodeURIComponent(currentProject.id), {
+          credentials: "include",
+          headers: await authenticatedHeaders(),
+        });
+        if (!response.ok) return;
+        const body = await response.json();
+        if (!cancelled) setVulnerabilityScan(body.scan || null);
+      } catch {
+        // Optional security history must not block graph navigation.
+      }
+    };
+    void loadScan();
+    return () => { cancelled = true; };
+  }, [currentProject?.id, currentProject?.updatedAt]);
+
+  const runVulnerabilityScan = async () => {
+    if (!currentProject) return;
+    setSecurityScanning(true);
+    setSecurityError(null);
+    try {
+      const response = await fetch("/api/projects/vulnerabilities/scan", {
+        method: "POST",
+        credentials: "include",
+        headers: await authenticatedHeaders({}, true),
+        body: JSON.stringify({ projectId: currentProject.id }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body?.error || (isPt ? "Falha ao consultar OSV.dev." : "Could not query OSV.dev."));
+      setVulnerabilityScan(body.scan || null);
+    } catch (error: any) {
+      setSecurityError(error?.message || (isPt ? "Falha na verificação de segurança." : "Security scan failed."));
+    } finally {
+      setSecurityScanning(false);
+    }
+  };
 
   const filteredNodes = useMemo(() => {
     const list = graphNodes.filter((node) => {
@@ -219,6 +268,125 @@ export function ProductGraphPage() {
           </div>
         )}
       </div>
+
+
+      {graphNodes.length > 0 && (
+        <section className="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900/40 p-4 sm:p-5 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0">
+                <ShieldAlert className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  {isPt ? "Segurança das dependências" : "Dependency security"}
+                </h2>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  {isPt
+                    ? "Consulta versões Rust e Java no banco público OSV.dev."
+                    : "Checks Rust and Java versions against the public OSV.dev database."}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={runVulnerabilityScan}
+              disabled={securityScanning || !graphNodes.some((node: any) => node.type === "dependency" && (node.ecosystem === "rust" || node.ecosystem === "java"))}
+              className="inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 text-xs font-medium hover:opacity-90 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+            >
+              <RefreshCw className={"w-3.5 h-3.5 " + (securityScanning ? "animate-spin" : "")} />
+              {securityScanning
+                ? (isPt ? "Consultando OSV.dev..." : "Querying OSV.dev...")
+                : (isPt ? "Verificar vulnerabilidades" : "Scan vulnerabilities")}
+            </button>
+          </div>
+
+          {securityError && (
+            <p className="text-xs text-red-600 dark:text-red-400">{securityError}</p>
+          )}
+
+          {vulnerabilityScan && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
+                <span>{vulnerabilityScan.findings.length} {isPt ? "alertas" : "findings"}</span>
+                <span>{vulnerabilityScan.scannedDependencies}/{vulnerabilityScan.totalDependencies} {isPt ? "dependências verificadas" : "dependencies scanned"}</span>
+                <span>{vulnerabilityScan.scannedVersions} {isPt ? "versões consultadas" : "versions queried"}</span>
+                <span>{isPt ? "Última consulta" : "Last scan"}: {new Date(vulnerabilityScan.scannedAt).toLocaleString()}</span>
+              </div>
+
+              {vulnerabilityScan.stale && (
+                <p className="text-xs text-amber-700 dark:text-amber-300">
+                  {isPt
+                    ? "As dependências mudaram desde esta consulta. Execute uma nova verificação."
+                    : "Dependencies changed since this scan. Run a new scan."}
+                </p>
+              )}
+
+              {vulnerabilityScan.truncated && (
+                <p className="text-xs text-amber-700 dark:text-amber-300">
+                  {isPt ? "O limite de segurança de 500 dependências foi atingido." : "The 500-dependency safety limit was reached."}
+                </p>
+              )}
+
+              {vulnerabilityScan.findings.length > 0 ? (
+                <div className="space-y-2">
+                  {vulnerabilityScan.findings.slice(0, 8).map((finding) => (
+                    <div key={finding.dependencyId + "-" + finding.version + "-" + finding.advisoryId} className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={"px-2 py-0.5 rounded-md text-[9px] font-semibold uppercase tracking-wide " + (
+                          finding.severity === "critical" || finding.severity === "high"
+                            ? "bg-red-100 text-red-700 dark:bg-red-950/50 dark:text-red-300"
+                            : finding.severity === "medium"
+                              ? "bg-amber-100 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300"
+                              : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                        )}>{finding.severity}</span>
+                        <span className="text-[10px] font-mono text-zinc-500">{finding.advisoryId}</span>
+                        <a href={finding.url} target="_blank" rel="noreferrer" className="text-[10px] text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 underline underline-offset-2">
+                          OSV.dev
+                        </a>
+                      </div>
+                      <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 break-all">
+                        {finding.dependencyName}@{finding.version}
+                      </p>
+                      <p className="text-xs text-zinc-600 dark:text-zinc-300">{finding.summary}</p>
+                      {finding.fixedVersions.length > 0 && (
+                        <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
+                          {isPt ? "Versão corrigida:" : "Fixed in:"} {finding.fixedVersions.join(", ")}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                  {vulnerabilityScan.findings.length > 8 && (
+                    <p className="text-[11px] text-zinc-500">
+                      {isPt ? "Mostrando 8 de" : "Showing 8 of"} {vulnerabilityScan.findings.length} {isPt ? "alertas." : "findings."}
+                    </p>
+                  )}
+                </div>
+              ) : vulnerabilityScan.scannedDependencies > 0 ? (
+                <p className="text-xs text-zinc-600 dark:text-zinc-300">
+                  {isPt
+                    ? "Nenhuma vulnerabilidade foi encontrada nas versões que puderam ser verificadas."
+                    : "No vulnerabilities were found in the versions that could be checked."}
+                </p>
+              ) : (
+                <p className="text-xs text-zinc-600 dark:text-zinc-300">
+                  {isPt
+                    ? "Nenhuma versão resolvida/fixa disponível para uma consulta confiável. Verifique os lockfiles."
+                    : "No resolved/fixed versions are available for a reliable scan. Check the lockfiles."}
+                </p>
+              )}
+
+              {vulnerabilityScan.skippedDependencies > 0 && (
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  {vulnerabilityScan.skippedDependencies} {isPt
+                    ? "dependências não foram verificadas porque não tinham versão resolvida/fixa."
+                    : "dependencies were skipped because no resolved/fixed version was available."}
+                </p>
+              )}
+            </div>
+          )}
+        </section>
+      )}
 
       {graphNodes.length === 0 ? (
         <div className="p-12 rounded-3xl border border-zinc-200/70 dark:border-zinc-800 bg-white dark:bg-zinc-900/40 text-center space-y-4 max-w-2xl mx-auto">

@@ -135,7 +135,7 @@ async function fetchChangedFiles(owner: string, repo: string, ref: string, paths
   }
 
   const resolverConfigFiles = new Map<string, string>();
-  const manifestPathPattern = /(^|\/)(Cargo\.toml|pom\.xml|build\.gradle(?:\.kts)?|libs\.versions\.toml)$/i;
+  const manifestPathPattern = /(^|\/)(Cargo\.toml|Cargo\.lock|pom\.xml|build\.gradle(?:\.kts)?|gradle\.lockfile|libs\.versions\.toml)$/i;
   const manifestPaths = tree.tree
     .filter((item: any) => item.type === "blob" && manifestPathPattern.test(String(item.path)))
     .map((item: any) => String(item.path));
@@ -510,6 +510,9 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
         configKey: dependency.scope,
         sourceKind: dependency.sourceKind,
         packagePrefixes: dependency.packagePrefixes,
+        resolvedVersions: dependency.resolvedVersions || [],
+        groupId: dependency.groupId,
+        artifactId: dependency.artifactId,
         description: `${dependency.ecosystem} dependency declared in ${dependency.manifestPath} (${dependency.scope}).`,
       };
       if (existing) Object.assign(existing, manifestNode);
