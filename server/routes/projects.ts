@@ -24,6 +24,7 @@ import { loadProjectContext } from "../projectContext.js";
 import { enqueueIncrementalAnalysis } from "../services/incrementalAnalysis.js";
 import { persistGraphSnapshot } from "../services/graphStore.js";
 import { analyzeSource } from "../services/codeAnalyzer.js";
+import { fileGraphNodeId, symbolGraphNodeId } from "../services/graphIds.js";
 import { calculateImpact } from "../services/graphAnalysis.js";
 import {
   parseGitHubRepo,
@@ -1278,12 +1279,15 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
 
       const analysis = analyzeSource(filePath, source);
       for (const symbol of analysis.symbols.slice(0, 24)) {
-        const symbolId = `symbol_${filePath.replace(/[^a-zA-Z0-9_]/g, "_")}_${symbol.name.replace(/[^a-zA-Z0-9_]/g, "_")}`;
+        const graphType = symbol.type === "variable" && /\.(tsx|jsx)$/i.test(filePath) && /^[A-Z]/.test(symbol.name)
+          ? "component"
+          : symbol.type;
+        const symbolId = symbolGraphNodeId(filePath, symbol.name, graphType);
         if (graphNodes.some((node: any) => node.id === symbolId)) continue;
         addGraphNode({
           id: symbolId,
           label: symbol.name,
-          type: symbol.type === "variable" && /^(tsx|jsx)$/.test(filePath.split(".").pop() || "") && /^[A-Z]/.test(symbol.name) ? "component" : symbol.type,
+          type: graphType,
           category: parentNode.category,
           status: "monitored",
           changesCount: 0,
@@ -1315,7 +1319,7 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
     for (const file of sourceCandidates) {
       if (!nodeByPath.has(file.path) && !seenFilePaths.has(file.path)) {
         const node = {
-          id: `file_${file.path.replace(/[^a-zA-Z0-9_]/g, "_")}`,
+          id: fileGraphNodeId(file.path),
           label: file.path.split("/").pop() || file.path,
           type: "file", category: "source", status: "healthy", changesCount: 1,
           filePath: file.path, symbol: file.path.split("/").pop()?.replace(/\.[^/.]+$/, ""), line: 1,
