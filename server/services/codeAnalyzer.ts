@@ -24,7 +24,7 @@ export interface CodeCall {
 export interface CodeAnalysis {
   path: string;
   language: string;
-  parser: "typescript" | "python" | "go" | "heuristic";
+  parser: "typescript" | "python" | "go" | "rust" | "java" | "heuristic";
   symbols: CodeSymbol[];
   imports: CodeImport[];
   exports: string[];
@@ -529,6 +529,441 @@ function goAnalyze(path: string, source: string): CodeAnalysis {
   };
 }
 
+
+interface StructuralToken {
+  value: string;
+  start: number;
+  end: number;
+  kind: "identifier" | "punctuation";
+}
+
+function tokenizeStructuralSource(source: string, language: "rust" | "java"): StructuralToken[] {
+  const tokens: StructuralToken[] = [];
+  const isIdentifierStart = (value: string) => /^(?:[$_]|\p{ID_Start})$/u.test(value);
+  const isIdentifierContinue = (value: string) => /^(?:[$_]|\p{ID_Continue})$/u.test(value);
+
+  const skipQuoted = (start: number, quote: string, triple = false): number => {
+    let index = start + (triple ? 3 : 1);
+    while (index < source.length) {
+      if (source[index] === "\\") {
+        index += 2;
+        continue;
+      }
+      if (triple && source.startsWith(quote.repeat(3), index)) return index + 3;
+      if (!triple && source[index] === quote) return index + 1;
+      index += 1;
+    }
+    return source.length;
+  };
+
+  for (let index = 0; index < source.length;) {
+    const char = source[index];
+    const next = source[index + 1];
+
+    if (/\s/.test(char)) {
+      index += 1;
+      continue;
+    }
+
+    if (char === "/" && next === "/") {
+      const newline = source.indexOf("\n", index + 2);
+      index = newline === -1 ? source.length : newline + 1;
+      continue;
+    }
+
+    if (char === "/" && next === "*") {
+      let depth = 1;
+      index += 2;
+      while (index < source.length && depth > 0) {
+        if (source.startsWith("/*", index)) {
+          depth += 1;
+          index += 2;
+        } else if (source.startsWith("*/", index)) {
+          depth -= 1;
+          index += 2;
+        } else {
+          index += 1;
+        }
+      }
+      continue;
+    }
+
+    if (language === "java" && source.startsWith('"""', index)) {
+      index = skipQuoted(index, '"', true);
+      continue;
+    }
+
+    if (language === "rust") {
+      const rawPrefix = source.slice(index).match(/^(?:br|r)(#{0,255})"/);
+      if (rawPrefix) {
+        const closing = '"' + rawPrefix[1];
+        const closeAt = source.indexOf(closing, index + rawPrefix[0].length);
+        index = closeAt === -1 ? source.length : closeAt + closing.length;
+        continue;
+      }
+      if (source.startsWith('b"', index)) {
+        index = skipQuoted(index + 1, '"');
+        continue;
+      }
+      if (source.startsWith("b'", index)) {
+        index = skipQuoted(index + 1, "'");
+        continue;
+      }
+    }
+
+    if (char === '"') {
+      index = skipQuoted(index, '"');
+      continue;
+    }
+
+    if (char === "'") {
+      if (language === "java") {
+        index = skipQuoted(index, "'");
+        continue;
+      }
+      // Rust lifetimes such as 'a and 'static are not character literals.
+      const charLiteralEnd = source[index + 1] === "\\"
+        ? source.indexOf("'", index + 2)
+        : source[index + 2] === "'"
+          ? index + 2
+          : -1;
+      if (charLiteralEnd !== -1) {
+        index = charLiteralEnd + 1;
+        continue;
+      }
+      tokens.push({ value: "'", start: index, end: index + 1, kind: "punctuation" });
+      index += 1;
+      continue;
+    }
+
+    const codePoint = String.fromCodePoint(source.codePointAt(index)!);
+    if (isIdentifierStart(codePoint)) {
+      const start = index;
+      index += codePoint.length;
+      while (index < source.length) {
+        const nextCodePoint = String.fromCodePoint(source.codePointAt(index)!);
+        if (!isIdentifierContinue(nextCodePoint)) break;
+        index += nextCodePoint.length;
+      }
+      tokens.push({ value: source.slice(start, index), start, end: index, kind: "identifier" });
+      continue;
+    }
+
+    if (/[0-9]/.test(char)) {
+      index += 1;
+      while (index < source.length && /[A-Za-z0-9_.]/.test(source[index])) index += 1;
+      continue;
+    }
+
+    const operator = ["::", "->", "=>", "...", "..=", "..", "&&", "||", "==", "!=", "<=", ">=", "++", "--"].find(
+      (candidate) => source.startsWith(candidate, index),
+    );
+    const value = operator || char;
+    tokens.push({ value, start: index, end: index + value.length, kind: "punctuation" });
+    index += value.length;
+  }
+
+  return tokens;
+}
+
+function structuralPairs(tokens: StructuralToken[]): { pairs: Map<number, number>; unmatched: number } {
+  const pairs = new Map<number, number>();
+  const stack: Array<{ index: number; expected: string }> = [];
+  const closing = new Map([["}", "{"], [")", "("], ["]", "["]]);
+  let unmatched = 0;
+
+  tokens.forEach((token, index) => {
+    if (token.value === "{" || token.value === "(" || token.value === "[") {
+      stack.push({
+        index,
+        expected: token.value === "{" ? "}" : token.value === "(" ? ")" : "]",
+      });
+      return;
+    }
+
+    const expected = closing.get(token.value);
+    if (!expected) return;
+    const open = stack.pop();
+    if (!open || open.expected !== token.value) {
+      unmatched += 1;
+      if (open) stack.push(open);
+      return;
+    }
+    pairs.set(open.index, index);
+    pairs.set(index, open.index);
+  });
+
+  unmatched += stack.length;
+  return { pairs, unmatched };
+}
+
+function structuralLineLookup(source: string): (offset: number) => number {
+  const starts = [0];
+  for (let index = 0; index < source.length; index += 1) {
+    if (source[index] === "\n") starts.push(index + 1);
+  }
+  return (offset: number) => {
+    let low = 0;
+    let high = starts.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (starts[middle] <= offset) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  };
+}
+
+function hasStructuralModifier(
+  tokens: StructuralToken[],
+  declarationIndex: number,
+  modifier: string,
+  maxDistance = 32,
+): boolean {
+  for (let index = declarationIndex - 1, steps = 0; index >= 0 && steps < maxDistance; index -= 1, steps += 1) {
+    const value = tokens[index].value;
+    if (value === ";" || value === "{" || value === "}") break;
+    if (value === modifier) return true;
+  }
+  return false;
+}
+
+function findStructuralItemEnd(
+  tokens: StructuralToken[],
+  pairs: Map<number, number>,
+  startIndex: number,
+): number {
+  for (let index = startIndex; index < tokens.length; index += 1) {
+    if (tokens[index].value === "{") {
+      return pairs.get(index) ?? index;
+    }
+    if (tokens[index].value === ";") return index;
+  }
+  return Math.max(startIndex, tokens.length - 1);
+}
+
+function findStructuralBodyStart(tokens: StructuralToken[], startIndex: number): number | null {
+  for (let index = startIndex; index < tokens.length; index += 1) {
+    if (tokens[index].value === "{") return index;
+    if (tokens[index].value === ";") return null;
+  }
+  return null;
+}
+
+function rustAnalyze(path: string, source: string): CodeAnalysis {
+  const tokens = tokenizeStructuralSource(source, "rust");
+  const { pairs, unmatched } = structuralPairs(tokens);
+  const lineAt = structuralLineLookup(source);
+  const symbols: CodeSymbol[] = [];
+  const imports: CodeImport[] = [];
+  const exports: string[] = [];
+  const seen = new Set<string>();
+  const symbolTypes: Record<string, CodeSymbol["type"]> = {
+    fn: "function",
+    struct: "class",
+    union: "class",
+    enum: "type",
+    trait: "interface",
+    type: "type",
+    const: "variable",
+    static: "variable",
+    mod: "type",
+  };
+
+  const addImport = (specifier: string, start: number) => {
+    const normalized = specifier.trim();
+    if (!normalized) return;
+    const item = { specifier: normalized, line: lineAt(start), kind: "import" as const };
+    const key = JSON.stringify(item);
+    if (!seen.has(key)) {
+      seen.add(key);
+      imports.push(item);
+    }
+  };
+
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+
+    if (token.value === "use") {
+      let end = index + 1;
+      while (end < tokens.length && tokens[end].value !== ";") end += 1;
+      if (end < tokens.length) {
+        addImport(tokens.slice(index + 1, end).map((part) => part.value).join(""), token.start);
+        index = end;
+        continue;
+      }
+    }
+
+    if (token.value === "extern" && tokens[index + 1]?.value === "crate") {
+      const name = tokens[index + 2];
+      if (name?.kind === "identifier") addImport(name.value, token.start);
+      continue;
+    }
+
+    const symbolType = symbolTypes[token.value];
+    const name = tokens[index + 1];
+    if (!symbolType || !name || name.kind !== "identifier") continue;
+    if (token.value === "mod" && tokens[index - 1]?.value === "." ) continue;
+
+    const endIndex = token.value === "fn"
+      ? findStructuralItemEnd(tokens, pairs, index + 2)
+      : findStructuralItemEnd(tokens, pairs, index + 2);
+    const exported = hasStructuralModifier(tokens, index, "pub");
+    const item: CodeSymbol = {
+      name: name.value,
+      type: symbolType,
+      line: lineAt(token.start),
+      endLine: lineAt(tokens[endIndex]?.end ?? name.end),
+      exported,
+    };
+    const key = JSON.stringify(item);
+    if (!seen.has(key)) {
+      seen.add(key);
+      symbols.push(item);
+    }
+    if (exported) exports.push(name.value);
+  }
+
+  return {
+    path,
+    language: "Rust",
+    parser: "rust",
+    symbols: dedupe(symbols),
+    imports: dedupe(imports),
+    exports: dedupe(exports),
+    certainty: "INFERRED",
+    evidence: [
+      "Rust token and declaration structure parser used (not rustc compiler AST)",
+      symbols.length + " functions, structs, enums, traits, aliases, modules, and constants detected",
+      imports.length + " use/extern crate declarations detected",
+      unmatched + " unmatched bracket delimiters detected",
+    ],
+  };
+}
+
+function javaAnalyze(path: string, source: string): CodeAnalysis {
+  const tokens = tokenizeStructuralSource(source, "java");
+  const { pairs, unmatched } = structuralPairs(tokens);
+  const lineAt = structuralLineLookup(source);
+  const symbols: CodeSymbol[] = [];
+  const imports: CodeImport[] = [];
+  const exports: string[] = [];
+  const seen = new Set<string>();
+  const classRanges: Array<{ name: string; start: number; end: number }> = [];
+
+  for (let index = 0; index < tokens.length; index += 1) {
+    if (tokens[index].value !== "import") continue;
+    let start = index + 1;
+    if (tokens[start]?.value === "static") start += 1;
+    let end = start;
+    while (end < tokens.length && tokens[end].value !== ";") end += 1;
+    if (end < tokens.length) {
+      const specifier = tokens.slice(start, end).map((part) => part.value).join("");
+      if (specifier) imports.push({ specifier, line: lineAt(tokens[index].start), kind: "import" });
+      index = end;
+    }
+  }
+
+  const typeKinds: Record<string, CodeSymbol["type"]> = {
+    class: "class",
+    interface: "interface",
+    enum: "type",
+    record: "class",
+  };
+
+  for (let index = 0; index < tokens.length; index += 1) {
+    const keyword = tokens[index].value;
+    const symbolType = typeKinds[keyword];
+    const name = tokens[index + 1];
+    if (!symbolType || !name || name.kind !== "identifier") continue;
+    if (tokens[index - 1]?.value === ".") continue;
+
+    const bodyStart = findStructuralBodyStart(tokens, index + 2);
+    const endIndex = bodyStart !== null
+      ? (pairs.get(bodyStart) ?? bodyStart)
+      : findStructuralItemEnd(tokens, pairs, index + 2);
+    const exported = hasStructuralModifier(tokens, index, "public");
+    symbols.push({
+      name: name.value,
+      type: symbolType,
+      line: lineAt(tokens[index].start),
+      endLine: lineAt(tokens[endIndex]?.end ?? name.end),
+      exported,
+    });
+    if (exported) exports.push(name.value);
+
+    if (bodyStart !== null) {
+      classRanges.push({ name: name.value, start: bodyStart, end: pairs.get(bodyStart) ?? bodyStart });
+    }
+  }
+
+  const callOnlyKeywords = new Set([
+    "if", "for", "while", "switch", "catch", "synchronized", "try", "return", "throw",
+    "new", "super", "this", "assert", "do", "yield", "case",
+  ]);
+  for (let open = 1; open < tokens.length; open += 1) {
+    if (tokens[open].value !== "(") continue;
+    const nameIndex = open - 1;
+    const name = tokens[nameIndex];
+    if (!name || name.kind !== "identifier" || callOnlyKeywords.has(name.value)) continue;
+
+    const owner = classRanges.find((range) => range.start < open && open < range.end);
+    if (!owner) continue;
+
+    const close = pairs.get(open);
+    if (close === undefined) continue;
+    const previous = tokens[nameIndex - 1]?.value;
+    if ([".", "::", "->", "=", "(", ",", ":", "?", "return", "throw", "new", "case"].includes(previous || "")) {
+      continue;
+    }
+
+    const constructor = name.value === owner.name;
+    const hasReturnType = Boolean(
+      previous &&
+      (tokens[nameIndex - 1].kind === "identifier" || previous === ">" || previous === "]"),
+    );
+    const hasVisibility = ["public", "private", "protected"].some((modifier) =>
+      hasStructuralModifier(tokens, nameIndex, modifier, 20),
+    );
+    if (!constructor && !hasReturnType && !hasVisibility) continue;
+    if (previous === "{" || previous === "}" || previous === ";") {
+      if (!constructor) continue;
+    }
+
+    const endIndex = findStructuralItemEnd(tokens, pairs, close + 1);
+    const exported = hasStructuralModifier(tokens, nameIndex, "public", 20);
+    const item: CodeSymbol = {
+      name: name.value,
+      type: "function",
+      line: lineAt(name.start),
+      endLine: lineAt(tokens[endIndex]?.end ?? tokens[close].end),
+      exported,
+    };
+    const key = JSON.stringify(item);
+    if (!seen.has(key)) {
+      seen.add(key);
+      symbols.push(item);
+    }
+    if (exported) exports.push(name.value);
+  }
+
+  return {
+    path,
+    language: "Java",
+    parser: "java",
+    symbols: dedupe(symbols),
+    imports: dedupe(imports),
+    exports: dedupe(exports),
+    certainty: "INFERRED",
+    evidence: [
+      "Java token and class/member structure parser used (not a full javac compiler AST)",
+      symbols.length + " classes, interfaces, records, enums, constructors, and methods detected",
+      imports.length + " import declarations detected",
+      unmatched + " unmatched bracket delimiters detected",
+    ],
+  };
+}
+
 function heuristic(path: string, source: string): CodeAnalysis {
   const symbols: CodeSymbol[] = [];
   const imports: CodeImport[] = [];
@@ -580,6 +1015,12 @@ export function analyzeSource(path: string, source: string): CodeAnalysis {
   }
   if (/\.go$/i.test(path)) {
     return goAnalyze(path, source);
+  }
+  if (/\.rs$/i.test(path)) {
+    return rustAnalyze(path, source);
+  }
+  if (/\.java$/i.test(path)) {
+    return javaAnalyze(path, source);
   }
   return heuristic(path, source);
 }
