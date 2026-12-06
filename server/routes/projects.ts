@@ -1299,6 +1299,8 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
       if (!parentNode) continue;
 
       const analysis = analyzeSource(filePath, source);
+      if (analysis.packageName) parentNode.packageName = analysis.packageName;
+      else delete parentNode.packageName;
       sourceAnalyses.set(filePath, analysis);
       for (const symbol of analysis.symbols.slice(0, 24)) {
         const graphType = symbol.type === "variable" && /\.(tsx|jsx)$/i.test(filePath) && /^[A-Z]/.test(symbol.name)
