@@ -6,6 +6,7 @@ import {
   sanitizeRepoRelativePath,
   redactSecrets,
   filterSafeFilePaths,
+  sanitizeAIData,
 } from "../server/services/sensitiveFileFilter.js";
 
 test("Security: isSensitiveFilePath detects sensitive files and keys", () => {
@@ -67,4 +68,93 @@ test("Security: repository file route never reads server-local files", () => {
   assert.doesNotMatch(repositoryRouteSource, /from ["']node:fs(?:\/promises)?["']/);
   assert.doesNotMatch(repositoryRouteSource, /\bprocess\.cwd\s*\(/);
   assert.doesNotMatch(repositoryRouteSource, /\bfs\.(?:readFile|readFileSync|stat|readdir)\s*\(/);
+});
+
+
+test("Security: sensitive credential stores and infrastructure state files are blocked", () => {
+  for (const filePath of [
+    ".npmrc",
+    ".pypirc",
+    ".netrc",
+    ".git-credentials",
+    ".envrc",
+    ".kube/config",
+    ".docker/config.json",
+    ".aws/credentials",
+    "terraform.tfvars",
+    "terraform.tfstate",
+  ]) {
+    assert.equal(isSensitiveFilePath(filePath), true, filePath);
+  }
+
+  assert.equal(isSensitiveFilePath(".env.example"), false);
+});
+
+test("Security: redactSecrets removes provider tokens, assignments, bearer tokens and full private keys", () => {
+  const privateKey = [
+    "-----BEGIN PRIVATE KEY-----",
+    "FAKE_PRIVATE_KEY_MATERIAL_MUST_NOT_REACH_THE_MODEL",
+    "-----END PRIVATE KEY-----",
+  ].join("\n");
+  const source = [
+    "GITHUB_TOKEN=ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890",
+    "github_pat_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_1234",
+    'API_KEY="api_key_value_that_must_be_removed"',
+    "Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789",
+    "password=supersecretpasswordvalue",
+    privateKey,
+  ].join("\n");
+
+  const redacted = redactSecrets(source);
+  assert.equal(redacted.includes("ghp_"), false);
+  assert.equal(redacted.includes("github_pat_"), false);
+  assert.equal(redacted.includes("api_key_value_that_must_be_removed"), false);
+  assert.equal(redacted.includes("abcdefghijklmnopqrstuvwxyz0123456789"), false);
+  assert.equal(redacted.includes("supersecretpasswordvalue"), false);
+  assert.equal(redacted.includes("FAKE_PRIVATE_KEY_MATERIAL"), false);
+  assert.equal(redacted.includes("BEGIN PRIVATE KEY"), false);
+});
+
+test("Security: sanitizeAIData removes sensitive file records and scrubs nested evidence", () => {
+  const sanitized = sanitizeAIData({
+    files: [
+      { path: ".env", content: "DATABASE_URL=postgres://private" },
+      { path: "src/app.ts", content: "const token = 'ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890';" },
+      { path: ".env.example", content: "API_URL=https://example.invalid" },
+    ],
+    relatedFiles: [".env", "src/app.ts", ".npmrc"],
+    note: "Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789",
+  });
+
+  assert.deepEqual(
+    sanitized.files.map((file: any) => file.path),
+    ["src/app.ts", ".env.example"]
+  );
+  assert.deepEqual(sanitized.relatedFiles, ["src/app.ts"]);
+  assert.equal(JSON.stringify(sanitized).includes("ghp_"), false);
+  assert.equal(JSON.stringify(sanitized).includes("abcdefghijklmnopqrstuvwxyz0123456789"), false);
+});
+
+const aiRouteSource = await readFile(
+  new URL("../server/routes/ai.ts", import.meta.url),
+  "utf8"
+);
+const geminiSource = await readFile(
+  new URL("../server/gemini.ts", import.meta.url),
+  "utf8"
+);
+
+test("Security: AI routes validate focused paths and sanitize commit and PR patches", () => {
+  assert.match(aiRouteSource, /sanitizeRepoRelativePath/);
+  assert.match(aiRouteSource, /isSensitiveFilePath\\(safeFocusPath\\)/);
+  assert.match(aiRouteSource, /sanitizeChangedFile/);
+  assert.match(aiRouteSource, /redactSecrets\\(file\\.patch\\)/);
+  assert.match(aiRouteSource, /sanitizeAIData\\(contextPayload\\)/);
+});
+
+test("Security: Gemini boundary scrubs every prompt before sending it", () => {
+  assert.match(geminiSource, /const safeContents = redactSecrets\\(options\\.contents\\)/);
+  assert.match(geminiSource, /redactSecrets\\(options\\.systemInstruction\\)/);
+  assert.match(geminiSource, /contents: safeContents/);
+  assert.match(geminiSource, /systemInstruction: safeSystemInstruction/);
 });
