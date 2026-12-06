@@ -6,6 +6,7 @@ import { matchingWatchTargets, normalizeBranchRef } from "./observation.js";
 import { persistGraphSnapshot } from "./graphStore.js";
 import { analyzeSource } from "./codeAnalyzer.js";
 import { fileGraphNodeId, symbolGraphNodeId } from "./graphIds.js";
+import { createDependencyResolver } from "./dependencyResolver.js";
 
 type IncrementalInput = {
   projectId: string;
@@ -130,7 +131,25 @@ async function fetchChangedFiles(owner: string, repo: string, ref: string, paths
       }
     }));
   }
-  return results;
+
+  const resolverConfigFiles = new Map<string, string>();
+  const configItems = tree.tree.filter((item: any) =>
+    item.type === "blob" &&
+    /(^|\/)(tsconfig[^/]*\.json|jsconfig\.json|package\.json|go\.mod|(?:vite|vitest|webpack|rollup)\.config\.[cm]?[jt]sx?)$/i.test(String(item.path))
+  ).slice(0, 100);
+  await Promise.all(configItems.map(async (item: any) => {
+    try {
+      if (!item.sha) return;
+      const blob = await getGitBlobContent(owner, repo, String(item.sha), token);
+      if (blob?.content && blob.content.length <= 1_000_000) {
+        resolverConfigFiles.set(String(item.path), blob.content);
+      }
+    } catch {
+      // A missing project config should not stop an incremental graph update.
+    }
+  }));
+
+  return { files: results, resolverConfigFiles };
 }
 async function setJob(projectId: string, jobId: string, patch: Record<string, any>) {
   const now = new Date().toISOString();
@@ -177,32 +196,6 @@ function makeFileNode(path: string) {
     line: 1,
     description: "Source file observed from the repository tree.",
   };
-}
-
-function resolveRelative(fromPath: string, specifier: string, nodesByPath: Map<string, any>) {
-  if (!specifier.startsWith(".")) return null;
-  const base = fromPath.split("/").slice(0, -1).join("/");
-  const raw = `${base}/${specifier}`.replace(/\/\.\//g, "/").replace(/\/\/+/g, "/");
-  const candidates = [
-    raw, `${raw}.ts`, `${raw}.tsx`, `${raw}.js`, `${raw}.jsx`, `${raw}.vue`,
-    `${raw}.py`, `${raw}.go`, `${raw}.rs`,
-    `${raw}/index.ts`, `${raw}/index.tsx`, `${raw}/index.js`, `${raw}/index.py`,
-  ];
-  return candidates.find((candidate) => nodesByPath.has(candidate)) || null;
-}
-
-function extractImports(content: string) {
-  const imports = new Set<string>();
-  const patterns = [
-    /(?:import\s+(?:[^;]*?\s+from\s+)?|export\s+[^;]*?\s+from\s+|require\s*\(\s*|from\s+)[\"']([^\"']+)[\"']/g,
-    /(?:^|\n)\s*(?:from\s+|import\s+)[\"']([^\"']+)[\"']/g,
-  ];
-  for (const pattern of patterns) {
-    for (const match of content.matchAll(pattern)) {
-      if (match[1]) imports.add(match[1]);
-    }
-  }
-  return imports;
 }
 
 export async function enqueueIncrementalAnalysis(input: IncrementalInput) {
@@ -363,7 +356,8 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
     for (const path of removed) removePath(path);
 
     const sourceContents = new Map<string, string>();
-    const contentByPath = await fetchChangedFiles(parsed.owner, parsed.repo, String(ref), files, token || undefined);
+    const fetchedRepositoryData = await fetchChangedFiles(parsed.owner, parsed.repo, String(ref), files, token || undefined);
+    const contentByPath = fetchedRepositoryData.files;
     for (const path of files) {
       const result = contentByPath.get(path) || { status: 404, ok: false, body: null };
       const existingNode = nodeForPath(path);
@@ -441,26 +435,39 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
     await setJob(input.projectId, input.jobId, { status: "analyzing", updatedAt: new Date().toISOString() });
 
     const nodesByPath = new Map<string, any>();
-    for (const node of nodes) if (node.filePath && !node.parentId) nodesByPath.set(node.filePath, node);
-    const dependencyByName = new Map(nodes.filter((node: any) => node.type === "dependency").map((node: any) => [node.dependency, node]));
+    for (const node of nodes) if (node.filePath && !node.parentId) nodesByPath.set(String(node.filePath), node);
+    const dependencyByName = new Map(nodes.filter((node: any) => node.type === "dependency").map((node: any) => [String(node.dependency), node]));
+    const dependencyResolver = createDependencyResolver({
+      filePaths: nodesByPath.keys(),
+      dependencies: dependencyByName.keys(),
+      configFiles: fetchedRepositoryData.resolverConfigFiles,
+    });
 
     for (const [path, source] of sourceContents) {
       const from = nodesByPath.get(path);
       if (!from) continue;
       const analysis = analyzeSource(path, source);
-      for (const specifier of analysis.imports.map((item) => item.specifier)) {
-        const targetPath = resolveRelative(path, specifier, nodesByPath);
-        if (targetPath) {
-          const target = nodesByPath.get(targetPath);
-          if (target) edges.push({ from: from.id, to: target.id, label: "imports", evidence: `${path} imports ${specifier}` });
-          continue;
+      for (const imported of analysis.imports) {
+        const resolution = dependencyResolver.resolve(path, imported.specifier);
+        if (resolution?.kind === "file") {
+          const target = nodesByPath.get(resolution.path);
+          if (target) edges.push({
+            from: from.id,
+            to: target.id,
+            label: "imports",
+            evidence: path + " " + imported.kind + " " + imported.specifier + " resolved to " + resolution.path + " (" + resolution.via + ")",
+          });
+        } else if (resolution?.kind === "dependency") {
+          const dependency = dependencyByName.get(resolution.name);
+          if (dependency) edges.push({
+            from: from.id,
+            to: dependency.id,
+            label: "imports",
+            evidence: path + " imports " + imported.specifier + " (" + resolution.name + ")",
+          });
         }
-        const dependencyName = specifier.startsWith("@") ? specifier.split("/").slice(0, 2).join("/") : specifier.split("/")[0];
-        const dependency = dependencyByName.get(dependencyName);
-        if (dependency) edges.push({ from: from.id, to: dependency.id, label: "imports", evidence: `${path} imports ${specifier}` });
       }
     }
-
     const seenEdges = new Set<string>();
     const normalizedEdges = edges.filter((edge: any) => {
       const key = `${edge.from}:${edge.to}:${edge.label || ""}`;
