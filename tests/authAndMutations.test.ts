@@ -4,7 +4,7 @@ import { requireGitHubUser } from "../server/auth.js";
 import { createGitHubBranch, deleteGitHubBranch } from "../server/services/githubMutations.js";
 import { createEncryptedGitHubTokenCookie, readEncryptedGitHubTokenCookie, createOAuthState, consumeOAuthState } from "../server/githubSession.js";
 
-test("auth middleware rejects requests without a valid GitHub session", async () => {
+test("Supabase Auth middleware rejects requests without a bearer token", async () => {
   const req = { headers: {}, cookies: {} } as any;
   let status = 0;
   let payload: unknown;
@@ -17,8 +17,46 @@ test("auth middleware rejects requests without a valid GitHub session", async ()
   await requireGitHubUser(req, res, () => { called = true; });
 
   assert.equal(status, 401);
-  assert.deepEqual(payload, { error: "A valid authenticated session is required." });
+  assert.deepEqual(payload, { error: "A valid Supabase Auth session is required." });
   assert.equal(called, false);
+});
+
+
+test("Supabase Auth middleware rejects an invalid token even with a legacy GitHub cookie", async () => {
+  const originalUrl = process.env.SUPABASE_URL;
+  const originalKey = process.env.SUPABASE_PUBLISHABLE_KEY;
+  const originalFetch = globalThis.fetch;
+  process.env.SUPABASE_URL = "https://auth-test.supabase.co";
+  process.env.SUPABASE_PUBLISHABLE_KEY = "sb_publishable_test";
+  globalThis.fetch = (async () => new Response(JSON.stringify({ message: "Invalid token" }), {
+    status: 401,
+    headers: { "Content-Type": "application/json" },
+  })) as typeof fetch;
+
+  try {
+    const req = {
+      headers: { authorization: "Bearer invalid.supabase.token" },
+      cookies: { after_github_session: "legacy-github-session" },
+    } as any;
+    let status = 0;
+    let called = false;
+    const res = {
+      status(code: number) { status = code; return this; },
+      json() { return this; },
+    } as any;
+
+    await requireGitHubUser(req, res, () => { called = true; });
+
+    assert.equal(status, 401);
+    assert.equal(called, false);
+    assert.equal(req.user, undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalUrl === undefined) delete process.env.SUPABASE_URL;
+    else process.env.SUPABASE_URL = originalUrl;
+    if (originalKey === undefined) delete process.env.SUPABASE_PUBLISHABLE_KEY;
+    else process.env.SUPABASE_PUBLISHABLE_KEY = originalKey;
+  }
 });
 
 test("encrypted GitHub token cookie round-trips without exposing the token", () => {
