@@ -27,7 +27,7 @@ export function UserProfile({ id }: UserProps) {
   assert.ok(result.exports.includes("UserProfile"));
 });
 
-test("AST parses Python definitions and imports", () => {
+test("Python scanner parses definitions and imports", () => {
   const pyCode = `
 from os import path
 import requests
@@ -50,7 +50,7 @@ def process_batch(items):
   assert.ok(result.exports.includes("process_batch"));
 });
 
-test("AST parses Go functions, structs, and imports", () => {
+test("Go scanner parses functions, structs, and imports", () => {
   const goCode = `
 package main
 
