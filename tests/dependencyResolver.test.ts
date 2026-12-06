@@ -159,3 +159,120 @@ test("uses nested TypeScript configuration scopes for workspace packages", () =>
     via: "tsconfig-path",
   });
 });
+
+
+test("resolves Rust module declarations and crate, self, and super paths", () => {
+  const resolver = createDependencyResolver({
+    filePaths: [
+      "Cargo.toml",
+      "src/lib.rs",
+      "src/models.rs",
+      "src/models/user.rs",
+      "src/models/admin/mod.rs",
+      "src/models/admin/permissions.rs",
+    ],
+    configFiles: {
+      "Cargo.toml": "[package]\nname = \"after-core\"\nversion = \"0.1.0\"\n",
+    },
+  });
+
+  assert.deepEqual(resolver.resolveAll("src/lib.rs", "models", "module"), [{
+    kind: "file",
+    path: "src/models.rs",
+    via: "rust-module",
+  }]);
+  assert.deepEqual(resolver.resolve("src/lib.rs", "crate::models::User"), {
+    kind: "file",
+    path: "src/models.rs",
+    via: "rust-module",
+  });
+  assert.deepEqual(resolver.resolve("src/models.rs", "user", "module"), {
+    kind: "file",
+    path: "src/models/user.rs",
+    via: "rust-module",
+  });
+  assert.deepEqual(resolver.resolve("src/models/user.rs", "super::Model"), {
+    kind: "file",
+    path: "src/models.rs",
+    via: "rust-module",
+  });
+  assert.deepEqual(resolver.resolve("src/models/admin/mod.rs", "crate::models::admin::permissions::Access"), {
+    kind: "file",
+    path: "src/models/admin/permissions.rs",
+    via: "rust-module",
+  });
+});
+
+test("resolves Java qualified and static imports across Maven-style source roots", () => {
+  const resolver = createDependencyResolver({
+    filePaths: [
+      "app/src/main/java/com/acme/domain/User.java",
+      "app/src/main/java/com/acme/domain/Address.java",
+      "app/src/main/java/com/acme/service/UserService.java",
+      "other/src/main/java/com/acme/domain/Account.java",
+    ],
+    javaPackages: {
+      "app/src/main/java/com/acme/domain/User.java": "com.acme.domain",
+      "app/src/main/java/com/acme/domain/Address.java": "com.acme.domain",
+      "app/src/main/java/com/acme/service/UserService.java": "com.acme.service",
+      "other/src/main/java/com/acme/domain/Account.java": "com.acme.domain",
+    },
+  });
+
+  assert.deepEqual(resolver.resolveAll(
+    "app/src/main/java/com/acme/service/UserService.java",
+    "com.acme.domain.User",
+    "import",
+  ), [{
+    kind: "file",
+    path: "app/src/main/java/com/acme/domain/User.java",
+    via: "java-import",
+  }]);
+
+  assert.deepEqual(resolver.resolveAll(
+    "app/src/main/java/com/acme/service/UserService.java",
+    "com.acme.domain.User.create",
+    "static-import",
+  ), [{
+    kind: "file",
+    path: "app/src/main/java/com/acme/domain/User.java",
+    via: "java-import",
+  }]);
+
+  const packageFiles = resolver.resolveAll(
+    "app/src/main/java/com/acme/domain/User.java",
+    "com.acme.domain",
+    "package",
+  );
+  assert.deepEqual(packageFiles.map((item) => item.kind === "file" ? item.path : ""), [
+    "app/src/main/java/com/acme/domain/Address.java",
+    "other/src/main/java/com/acme/domain/Account.java",
+  ]);
+});
+
+test("resolves Java wildcard imports to the matching package files", () => {
+  const resolver = createDependencyResolver({
+    filePaths: [
+      "src/main/java/org/example/api/Controller.java",
+      "src/main/java/org/example/api/Request.java",
+      "src/main/java/org/example/api/Response.java",
+      "src/main/java/org/example/service/Service.java",
+    ],
+    javaPackages: {
+      "src/main/java/org/example/api/Controller.java": "org.example.api",
+      "src/main/java/org/example/api/Request.java": "org.example.api",
+      "src/main/java/org/example/api/Response.java": "org.example.api",
+      "src/main/java/org/example/service/Service.java": "org.example.service",
+    },
+  });
+
+  assert.deepEqual(
+    resolver.resolveAll("src/main/java/org/example/service/Service.java", "org.example.api.*", "import")
+      .map((item) => item.kind === "file" ? item.path : ""),
+    [
+      "src/main/java/org/example/api/Controller.java",
+      "src/main/java/org/example/api/Request.java",
+      "src/main/java/org/example/api/Response.java",
+    ],
+  );
+});
