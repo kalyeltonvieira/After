@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
   GitBranch, FileCode2, GitCommit, GitPullRequest, CircleDot, Package, Users,
@@ -61,8 +61,13 @@ function escapeHtml(text: string): string {
     .replace(/'/g, "&#039;");
 }
 
+const prismLineCache = new Map<string, string>();
+
 function highlightLine(line: string, language: string): string {
   if (!line || !line.trim()) return line ? escapeHtml(line) : "&nbsp;";
+  const cacheKey = `${language}\\0${line}`;
+  const cached = prismLineCache.get(cacheKey);
+  if (cached !== undefined) return cached;
   // Avoid blocking the main thread on generated/minified one-line files.
   if (line.length > 20_000) return escapeHtml(line);
   const lang = language.toLowerCase();
@@ -79,8 +84,10 @@ function highlightLine(line: string, language: string): string {
   }
 
   try {
-    const highlighted = Prism.highlight(line, grammar, lang);
-    return highlighted || "&nbsp;";
+    const highlighted = Prism.highlight(line, grammar, lang) || "&nbsp;";
+    if (prismLineCache.size >= 12_000) prismLineCache.delete(prismLineCache.keys().next().value as string);
+    prismLineCache.set(cacheKey, highlighted);
+    return highlighted;
   } catch {
     return escapeHtml(line);
   }
@@ -258,6 +265,14 @@ export function RepositoryPage() {
   const [watchActive, setWatchActive] = useState(false);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [fileLoading, setFileLoading] = useState(false);
+  const [fileHistoryLoading, setFileHistoryLoading] = useState(false);
+  const [showFileHistory, setShowFileHistory] = useState(false);
+  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set());
+  const [loadedTreeDirs, setLoadedTreeDirs] = useState<Set<string>>(new Set());
+  const [loadingTreeDirs, setLoadingTreeDirs] = useState<Set<string>>(new Set());
+  const tabLoadIdRef = useRef(0);
+  const fileLoadIdRef = useRef(0);
   const [search, setSearch] = useState("");
   const [branchSearch, setBranchSearch] = useState("");
   const [compareBase, setCompareBase] = useState("");
@@ -273,7 +288,6 @@ export function RepositoryPage() {
   const [pullComment, setPullComment] = useState("");
   const [pullSaving, setPullSaving] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set());
   const [showBlame, setShowBlame] = useState(false);
   const [blameLoading, setBlameLoading] = useState(false);
   const [blame, setBlame] = useState<any[]>([]);
@@ -374,33 +388,54 @@ export function RepositoryPage() {
 
   const loadTab = async () => {
     if (!projectId) return;
+    const loadId = ++tabLoadIdRef.current;
     setLoading(true);
     try {
       const q = encodeURIComponent(projectId);
-      if (tab === "code") setData((await request(`/api/repository/tree?projectId=${q}`)));
-      if (tab === "branches") setData((await request(`/api/repository/branches?projectId=${q}&per_page=100`)));
-      if (tab === "commits") setData((await request(`/api/repository/commits?projectId=${q}&per_page=50`)));
-      if (tab === "pulls") setData((await request(`/api/repository/pulls?projectId=${q}&state=all&per_page=50`)));
-      if (tab === "issues") setData((await request(`/api/repository/issues?projectId=${q}&state=all&per_page=50`)));
-      if (tab === "releases") setData((await request(`/api/repository/releases?projectId=${q}&per_page=50`)));
-      if (tab === "tags") setData((await request(`/api/repository/tags?projectId=${q}&per_page=100`)));
-      if (tab === "contributors") setData((await request(`/api/repository/contributors?projectId=${q}&per_page=50`)));
-      if (tab === "activity") setData((await request(`/api/repository/activity?projectId=${q}&per_page=25`)));
+      const branch = encodeURIComponent(currentProject?.branch || "");
+      let nextData: any = {};
+      if (tab === "code") {
+        nextData = await request(`/api/repository/tree?projectId=${q}&ref=${branch}`);
+        if (loadId === tabLoadIdRef.current) {
+          setLoadedTreeDirs(new Set([""]));
+          setExpandedDirs(new Set());
+          setLoadingTreeDirs(new Set());
+        }
+      } else if (tab === "branches") nextData = await request(`/api/repository/branches?projectId=${q}&per_page=100`);
+      else if (tab === "commits") nextData = await request(`/api/repository/commits?projectId=${q}&per_page=50`);
+      else if (tab === "pulls") nextData = await request(`/api/repository/pulls?projectId=${q}&state=all&per_page=50`);
+      else if (tab === "issues") nextData = await request(`/api/repository/issues?projectId=${q}&state=all&per_page=50`);
+      else if (tab === "releases") nextData = await request(`/api/repository/releases?projectId=${q}&per_page=50`);
+      else if (tab === "tags") nextData = await request(`/api/repository/tags?projectId=${q}&per_page=100`);
+      else if (tab === "contributors") nextData = await request(`/api/repository/contributors?projectId=${q}&per_page=50`);
+      else if (tab === "activity") nextData = await request(`/api/repository/activity?projectId=${q}&per_page=25`);
+      if (loadId === tabLoadIdRef.current) setData(nextData);
     } catch (error: any) {
+      if (loadId !== tabLoadIdRef.current) return;
       const msg = error?.message || String(error);
       const isRateLimit = Boolean(error?.isRateLimit || error?.status === 429 || /rate limit/i.test(msg));
       const isUnauthorized = Boolean(error?.isUnauthorized || error?.status === 401 || error?.status === 403 || isRateLimit);
       setData({ error: msg, isRateLimit, isUnauthorized });
     } finally {
-      setLoading(false);
+      if (loadId === tabLoadIdRef.current) setLoading(false);
     }
   };
 
   useEffect(() => {
-    void loadTab();
+    tabLoadIdRef.current += 1;
+    fileLoadIdRef.current += 1;
     setSelectedFile(null);
+    setFileLoading(false);
+    setFileHistoryLoading(false);
+    setShowFileHistory(false);
     setSearch("");
-  }, [projectId, tab]);
+    setBlame([]);
+    setShowBlame(false);
+    setExpandedDirs(new Set());
+    setLoadedTreeDirs(new Set());
+    setLoadingTreeDirs(new Set());
+    void loadTab();
+  }, [projectId, tab, currentProject?.branch]);
 
   useEffect(() => {
     void loadBranches();
@@ -412,15 +447,23 @@ export function RepositoryPage() {
   }
 
   const openFile = async (path: string) => {
+    const loadId = ++fileLoadIdRef.current;
+    const branch = currentProject?.branch || "";
     setSelectedFile(path);
+    setFileLoading(true);
+    setShowFileHistory(false);
+    setFileHistoryLoading(false);
+    setData((prev: any) => ({ ...prev, file: null, fileHistory: [], error: null }));
+    setBlame([]);
+    setShowBlame(false);
+    setCodeScrollTop(0);
     try {
-      const [file, history] = await Promise.all([
-        request(`/api/repository/file?projectId=${encodeURIComponent(projectId!)}&path=${encodeURIComponent(path)}&ref=${encodeURIComponent(currentProject.branch)}`),
-        request(`/api/repository/file-history?projectId=${encodeURIComponent(projectId!)}&path=${encodeURIComponent(path)}&ref=${encodeURIComponent(currentProject.branch)}&per_page=12`).catch(() => ({ commits: [] })),
-      ]);
-      setData((prev: any) => ({ ...prev, file, fileHistory: history?.commits || [] }));
-      setBlame([]);
-      setShowBlame(false);
+      // File content is the critical path. History is loaded only when requested.
+      const file = await request(
+        `/api/repository/file?projectId=${encodeURIComponent(projectId!)}&path=${encodeURIComponent(path)}&ref=${encodeURIComponent(branch)}`
+      );
+      if (loadId !== fileLoadIdRef.current || projectId !== currentProject?.id || branch !== currentProject?.branch) return;
+      setData((prev: any) => ({ ...prev, file, fileHistory: [], error: null }));
       setAiContext({
         type: "file",
         label: path,
@@ -428,10 +471,78 @@ export function RepositoryPage() {
         content: typeof file.content === "string" ? file.content.slice(0, 24000) : undefined,
       });
     } catch (error: any) {
+      if (loadId !== fileLoadIdRef.current) return;
       const msg = error?.message || String(error);
       const isRateLimit = Boolean(error?.isRateLimit || error?.status === 429 || /rate limit/i.test(msg));
       const isUnauthorized = Boolean(error?.isUnauthorized || error?.status === 401 || error?.status === 403 || isRateLimit);
       setData((prev: any) => ({ ...prev, file: null, error: msg, isRateLimit, isUnauthorized }));
+    } finally {
+      if (loadId === fileLoadIdRef.current) setFileLoading(false);
+    }
+  };
+
+  const loadDirectory = async (path: string) => {
+    if (!projectId || loadedTreeDirs.has(path) || loadingTreeDirs.has(path)) return;
+    const branch = currentProject?.branch || "";
+    setLoadingTreeDirs((current) => new Set(current).add(path));
+    try {
+      const body = await request(
+        `/api/repository/tree?projectId=${encodeURIComponent(projectId)}&ref=${encodeURIComponent(branch)}&path=${encodeURIComponent(path)}`
+      );
+      if (projectId !== currentProject?.id || branch !== currentProject?.branch) return;
+      setData((previous: any) => {
+        const merged = new Map<string, any>((Array.isArray(previous.tree) ? previous.tree : []).map((item: any) => [item.path, item]));
+        for (const item of Array.isArray(body.tree) ? body.tree : []) merged.set(item.path, item);
+        return { ...previous, tree: [...merged.values()] };
+      });
+      setLoadedTreeDirs((current) => new Set(current).add(path));
+    } catch (error) {
+      toast.error(
+        isPt ? "Não foi possível abrir a pasta" : "Could not open folder",
+        error instanceof Error ? error.message : String(error),
+      );
+    } finally {
+      setLoadingTreeDirs((current) => {
+        const next = new Set(current);
+        next.delete(path);
+        return next;
+      });
+    }
+  };
+
+  const toggleDirectory = (path: string) => {
+    const isExpanded = expandedDirs.has(path);
+    setExpandedDirs((current) => {
+      const next = new Set(current);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+    if (!isExpanded) void loadDirectory(path);
+  };
+
+  const loadFileHistory = async () => {
+    if (!selectedFile || !projectId || !currentProject) return;
+    if (showFileHistory) {
+      setShowFileHistory(false);
+      return;
+    }
+    if (Array.isArray(data.fileHistory)) {
+      setShowFileHistory(true);
+      return;
+    }
+    setFileHistoryLoading(true);
+    try {
+      const history = await request(
+        `/api/repository/file-history?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(selectedFile)}&ref=${encodeURIComponent(currentProject.branch)}&per_page=12`
+      );
+      if (selectedFile !== data.file?.path) return;
+      setData((previous: any) => ({ ...previous, fileHistory: Array.isArray(history.commits) ? history.commits : [] }));
+      setShowFileHistory(true);
+    } catch (error) {
+      toast.error(isPt ? "Falha ao carregar histórico" : "Could not load file history", error instanceof Error ? error.message : String(error));
+    } finally {
+      setFileHistoryLoading(false);
     }
   };
 
