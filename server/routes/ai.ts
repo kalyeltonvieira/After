@@ -143,7 +143,7 @@ Recent Events & Timeline:
 ${JSON.stringify(recentEvents || [], null, 2)}
 
 Software Memory:
-${JSON.stringify((context as any).memoryEntries || [], null, 2)}
+${JSON.stringify(sanitizeAIData((context as any).memoryEntries || []), null, 2)}
 
 Entity Evidence:
 ${JSON.stringify({
