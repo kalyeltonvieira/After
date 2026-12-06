@@ -41,6 +41,15 @@ The goal is simple:
 
 ---
 
+## Supabase Auth
+
+AFTER account authentication is managed by Supabase Auth. GitHub is a separate integration used to access repositories; connecting GitHub is not required to create an AFTER account.
+
+Frontend build variables: `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY`.
+Server runtime variables: `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`.
+
+Use a publishable key (or legacy anon key). Never expose a `service_role` or secret key in the browser. Private API routes validate bearer tokens against Supabase Auth before loading user-owned data. Enable the Email provider and configure the Site URL and allowed redirect URLs in the Supabase Dashboard.
+
 ## Product Architecture
 
 ```text
