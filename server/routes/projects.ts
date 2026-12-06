@@ -1067,7 +1067,7 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
     // Filter file blobs only. Source content is fetched only for bounded, analyzable files.
     const fileBlobs = treeItems.filter((t) => t.type === "blob");
     const sourceCandidates = fileBlobs
-      .filter((f) => /\.(tsx?|jsx?|vue|py|go|rs)$/.test(f.path.toLowerCase()) && !/(^|\/)(node_modules|vendor|dist|build|coverage)(\/|$)/.test(f.path))
+      .filter((f) => /\.(tsx?|jsx?|vue|py|go|rs|java)$/.test(f.path.toLowerCase()) && !/(^|\/)(node_modules|vendor|dist|build|coverage)(\/|$)/.test(f.path))
       .filter((f) => Number(f.size || 0) <= 2_000_000);
     const sourceContents = new Map<string, string>();
     const concurrency = 8;
@@ -1088,7 +1088,7 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
     // Read only repository configuration files needed for deterministic local import resolution.
     const resolverConfigFiles = new Map<string, string>();
     const resolverConfigCandidates = fileBlobs.filter((file) =>
-      /(^|\/)(tsconfig[^/]*\.json|jsconfig\.json|package\.json|go\.mod|(?:vite|vitest|webpack|rollup)\.config\.[cm]?[jt]sx?)$/i.test(file.path)
+      /(^|\/)(tsconfig[^/]*\.json|jsconfig\.json|package\.json|go\.mod|Cargo\.toml|(?:vite|vitest|webpack|rollup)\.config\.[cm]?[jt]sx?)$/i.test(file.path)
     );
     await Promise.all(resolverConfigCandidates.slice(0, 100).map(async (file) => {
       try {
@@ -1353,10 +1353,15 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
       }
     }
     const dependencyByName = new Map(graphNodes.filter((n) => n.type === "dependency").map((n) => [String(n.dependency), n]));
+    const javaPackages = new Map<string, string>();
+    for (const [path, analysis] of sourceAnalyses) {
+      if (analysis.packageName) javaPackages.set(path, analysis.packageName);
+    }
     const dependencyResolver = createDependencyResolver({
       filePaths: nodeByPath.keys(),
       dependencies: dependencyByName.keys(),
       configFiles: resolverConfigFiles,
+      javaPackages,
     });
     for (const [filePath] of sourceContents) {
       const from = nodeByPath.get(filePath);
@@ -1364,26 +1369,28 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
       const analysis = sourceAnalyses.get(filePath);
       if (!analysis) continue;
       for (const imported of analysis.imports) {
-        const resolution = dependencyResolver.resolve(filePath, imported.specifier);
-        if (resolution?.kind === "file") {
-          const target = nodeByPath.get(resolution.path);
-          if (target) {
-            addGraphEdge({
-              from: from.id,
-              to: target.id,
-              label: "imports",
-              evidence: filePath + " " + imported.kind + " " + imported.specifier + " resolved to " + resolution.path + " (" + resolution.via + ")",
-            });
-          }
-        } else if (resolution?.kind === "dependency") {
-          const dependency = dependencyByName.get(resolution.name);
-          if (dependency) {
-            addGraphEdge({
-              from: from.id,
-              to: dependency.id,
-              label: "imports",
-              evidence: filePath + " imports " + imported.specifier + " (" + resolution.name + ")",
-            });
+        const resolutions = dependencyResolver.resolveAll(filePath, imported.specifier, imported.kind);
+        for (const resolution of resolutions) {
+          if (resolution.kind === "file") {
+            const target = nodeByPath.get(resolution.path);
+            if (target) {
+              addGraphEdge({
+                from: from.id,
+                to: target.id,
+                label: imported.kind === "package" ? "same-package" : "imports",
+                evidence: filePath + " " + imported.kind + " " + imported.specifier + " resolved to " + resolution.path + " (" + resolution.via + ")",
+              });
+            }
+          } else if (resolution.kind === "dependency") {
+            const dependency = dependencyByName.get(resolution.name);
+            if (dependency) {
+              addGraphEdge({
+                from: from.id,
+                to: dependency.id,
+                label: "imports",
+                evidence: filePath + " imports " + imported.specifier + " (" + resolution.name + ")",
+              });
+            }
           }
         }
       }
