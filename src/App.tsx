@@ -33,6 +33,14 @@ function MainApp() {
   const { user, loading: authLoading, isPasswordRecovery, signOut } = useAuth();
   const { projects, loadingProjects, currentProject } = useProject();
 
+  const skippedGitHubOnboarding = user ? (() => {
+    try {
+      return localStorage.getItem(`after_skip_github_onboarding:${user.uid}`) === "true";
+    } catch {
+      return false;
+    }
+  })() : false;
+
   const [currentView, setCurrentView] = useState<string>("overview");
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
@@ -94,10 +102,13 @@ function MainApp() {
   }
 
   // If user is logged in but has no projects yet, show onboarding repository selection
-  if (!loadingProjects && projects.length === 0 && currentView !== "connect-project" && !forceDashboard) {
+  if (!loadingProjects && projects.length === 0 && currentView !== "connect-project" && !forceDashboard && !skippedGitHubOnboarding) {
     return (
       <GitHubAuthPage
         onComplete={() => {
+          try {
+            localStorage.setItem(`after_skip_github_onboarding:${user.uid}`, "true");
+          } catch {}
           setForceDashboard(true);
           setCurrentView("overview");
         }}
