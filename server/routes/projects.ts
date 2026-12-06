@@ -143,6 +143,29 @@ projectsRouter.get("/github-callback", async (req: express.Request, res: express
       console.warn("GitHub token persistence skipped:", persistenceError?.message || persistenceError);
     }
 
+    // Projects created before Supabase Auth used the verified GitHub login as
+    // ownerId. Migrate only records that still belong to this exact GitHub
+    // identity, and only after its OAuth callback is bound to a Supabase user.
+    try {
+      const legacyProjects = await listProjectsByOwner(githubUser.login);
+      for (const legacyProject of legacyProjects) {
+        const projectId = validateProjectDocPath(legacyProject.id);
+        if (!projectId) continue;
+        try {
+          const currentProject = await getProjectDoc(projectId);
+          if (currentProject?.ownerId !== githubUser.login) continue;
+          await saveProjectDoc(projectId, { ownerId: stateRecord.uid }, { merge: true });
+        } catch (migrationError: any) {
+          console.warn("Legacy project ownership migration skipped:", {
+            projectId,
+            message: migrationError?.message || migrationError,
+          });
+        }
+      }
+    } catch (migrationError: any) {
+      console.warn("Legacy GitHub project migration skipped:", migrationError?.message || migrationError);
+    }
+
     res.cookie("after_github_session", sessionId, {
       httpOnly: true,
       sameSite: "lax",
