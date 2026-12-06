@@ -145,7 +145,10 @@ export function useAuth() {
     if (!isSupabaseConfigured) throw new Error("Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.");
     const { data, error } = await supabase.auth.signUp({
       email: email.trim(), password,
-      options: { data: { display_name: displayName.trim(), full_name: displayName.trim() } },
+      options: {
+        data: { display_name: displayName.trim(), full_name: displayName.trim() },
+        emailRedirectTo: `${window.location.origin}/`,
+      },
     });
     if (error) throw error;
     return { ...data, requiresEmailConfirmation: !data.session };
