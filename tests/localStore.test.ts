@@ -12,6 +12,7 @@ import {
   loadGraphSnapshotLocal,
   saveGraphSnapshotLocal,
   saveProjectDoc,
+  updateProjectDoc,
 } from "../server/localStore.js";
 
 test("localStore persists, queries, merges, and deletes projects and graphs", async () => {
@@ -33,6 +34,22 @@ test("localStore persists, queries, merges, and deletes projects and graphs", as
     const loaded = await getProjectDoc("proj_1");
     assert.equal(loaded?.name, "demo");
     assert.equal("undefinedField" in (loaded || {}), false);
+
+    // Concurrent updates in one server process must not overwrite each other.
+    await Promise.all(
+      Array.from({ length: 40 }, () =>
+        updateProjectDoc("proj_1", (current) => ({
+          ...(current || {}),
+          concurrentWrites: Number(current?.concurrentWrites || 0) + 1,
+        }))
+      )
+    );
+    const afterConcurrentWrites = await getProjectDoc("proj_1");
+    assert.equal(afterConcurrentWrites?.concurrentWrites, 40);
+
+    // Atomic persistence must not leave temporary files behind.
+    const projectFiles = await fs.readdir(path.join(tempDir, "projects"));
+    assert.deepEqual(projectFiles, ["proj_1.json"]);
 
     const owned = await listProjectsByOwner("octocat");
     assert.equal(owned.length, 1);
