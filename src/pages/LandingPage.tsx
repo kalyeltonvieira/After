@@ -13,19 +13,19 @@ import {
 import { motion, AnimatePresence, useReducedMotion } from "motion/react";
 import { useLanguage } from "../context/LanguageContext";
 import { useTheme } from "../context/ThemeContext";
-import { useAuth } from "../lib/auth";
 import { AFTER_EASE } from "../components/MotionPrimitives";
+import { AuthPage } from "./AuthPage";
 
 export function LandingPage() {
   const { language, setLanguage } = useLanguage();
   const { effectiveTheme, setTheme } = useTheme();
-  const { loginWithGitHub } = useAuth();
   const prefersReduced = useReducedMotion();
 
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [activeLoopIndex, setActiveLoopIndex] = useState(0);
   const [isLoopPaused, setIsLoopPaused] = useState(false);
+  const [showAuthPage, setShowAuthPage] = useState(false);
 
   const isPt = language === "pt";
 
@@ -75,15 +75,10 @@ export function LandingPage() {
     return () => window.clearInterval(timer);
   }, [prefersReduced, isLoopPaused, evidenceSteps.length]);
 
-  const handleLogin = async () => {
-    setIsLoggingIn(true);
+  const handleLogin = () => {
     setLoginError(null);
-    try {
-      await loginWithGitHub();
-    } catch (err: any) {
-      setLoginError(err?.message || (isPt ? "Falha ao conectar com o GitHub." : "Failed to connect with GitHub."));
-      setIsLoggingIn(false);
-    }
+    setIsLoggingIn(false);
+    setShowAuthPage(true);
   };
 
   const pillars = [
@@ -130,6 +125,8 @@ export function LandingPage() {
         : "Explicitly flagged when historical intent or telemetry is unrecorded.",
     },
   ];
+
+  if (showAuthPage) return <AuthPage onBack={() => setShowAuthPage(false)} />;
 
   return (
     <div className="after-surface min-h-screen bg-[#fafafa] dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 selection:bg-zinc-900 selection:text-white dark:selection:bg-zinc-100 dark:selection:text-zinc-900 transition-colors">
@@ -189,7 +186,7 @@ export function LandingPage() {
             className="hidden sm:inline-flex text-sm font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-50 px-3.5 py-2 rounded-lg transition-colors cursor-pointer items-center space-x-2 disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             {isLoggingIn ? <Sparkles className="w-4 h-4 animate-spin" /> : <Github className="w-4 h-4" />}
-            <span>{isPt ? (isLoggingIn ? "Autorizando..." : "Entrar com GitHub") : (isLoggingIn ? "Authorizing..." : "Sign in with GitHub")}</span>
+            <span>{isPt ? "Entrar" : "Sign in"}</span>
           </button>
           <button
             id="landing-getstarted-btn"
@@ -261,7 +258,7 @@ export function LandingPage() {
             className="w-full sm:w-auto px-8 py-4 rounded-2xl bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 font-semibold text-base hover:opacity-95 transition-opacity shadow-lg flex items-center justify-center space-x-2.5 cursor-pointer disabled:opacity-70 group"
           >
             {isLoggingIn ? <Sparkles className="w-5 h-5 animate-spin" /> : <Github className="w-5 h-5" />}
-            <span>{isPt ? (isLoggingIn ? "Conectando..." : "Entrar com GitHub") : (isLoggingIn ? "Connecting..." : "Sign in with GitHub")}</span>
+            <span>{isPt ? "Entrar" : "Sign in"}</span>
             {!isLoggingIn && (
               <ArrowRight className="w-4 h-4 ml-1 opacity-70 transition-transform duration-150 group-hover:translate-x-0.5" />
             )}
