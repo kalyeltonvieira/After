@@ -89,7 +89,7 @@ test("Java analyzer detects classes, interfaces, methods, constructors, and stat
   assert.ok(result.imports.some((item) => item.specifier === "java.util.List"));
   assert.ok(result.imports.some((item) => item.specifier === "java.util.Collections.emptyList"));
   assert.ok(!result.symbols.some((item) => /Hidden|hidden/.test(item.name)));
-  assert.ok((result.symbols.find((item) => item.name === "load")?.endLine || 0) >= 15);
+  assert.ok(result.symbols.some((item) => item.name === "load" && item.endLine >= 15));
 });
 
 test("Java analyzer ignores methods and classes inside comments and text blocks", () => {
