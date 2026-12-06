@@ -385,7 +385,7 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
         if (nodes[i].parentId === parent.id) nodes.splice(i, 1);
       }
       for (let i = edges.length - 1; i >= 0; i -= 1) {
-        if ((edges[i].from === parent.id || edges[i].to === parent.id) && edges[i].label === "imports") edges.splice(i, 1);
+        if (edges[i].from === parent.id && edges[i].label === "imports") edges.splice(i, 1);
       }
 
       let source: string | null = null;
@@ -455,6 +455,7 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
       if (!from) continue;
       const analysis = analyzeSource(path, source);
       for (const imported of analysis.imports) {
+        if (imported.kind === "package") continue;
         const resolutions = dependencyResolver.resolveAll(path, imported.specifier, imported.kind);
         for (const resolution of resolutions) {
           if (resolution.kind === "file") {
@@ -477,6 +478,27 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
         }
       }
     }
+
+    // Rebuild Java same-package edges from persisted package metadata so package moves cannot leave stale links.
+    for (let index = edges.length - 1; index >= 0; index -= 1) {
+      if (edges[index].label === "same-package") edges.splice(index, 1);
+    }
+    for (const [path, from] of nodesByPath) {
+      if (typeof from.packageName !== "string" || !from.packageName) continue;
+      const packagePeers = dependencyResolver.resolveAll(path, from.packageName, "package");
+      for (const resolution of packagePeers) {
+        if (resolution.kind !== "file") continue;
+        const target = nodesByPath.get(resolution.path);
+        if (!target) continue;
+        edges.push({
+          from: from.id,
+          to: target.id,
+          label: "same-package",
+          evidence: path + " declares package " + from.packageName + " and shares it with " + resolution.path + ".",
+        });
+      }
+    }
+
     const seenEdges = new Set<string>();
     const normalizedEdges = edges.filter((edge: any) => {
       const key = `${edge.from}:${edge.to}:${edge.label || ""}`;
