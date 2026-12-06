@@ -197,7 +197,23 @@ function xmlTag(block: string, name: string): string | null {
 
 function parsePom(text: string, manifestPath: string) {
   const dependencies: Array<{ groupId: string; artifactId: string; version: string | null; scope: string; path: string; sourceKind: "maven" }> = [];
-  const blocks = text.match(/<dependency(?:\s[^>]*)?>[\s\S]*?<\/dependency>/gi) || [];
+  const managedVersions = new Map<string, string>();
+  const managementBlocks = text.match(/<dependencyManagement\b[^>]*>[\s\S]*?<\/dependencyManagement>/gi) || [];
+  for (const management of managementBlocks) {
+    const managedDependencies = management.match(/<dependency(?:\s[^>]*)?>[\s\S]*?<\/dependency>/gi) || [];
+    for (const block of managedDependencies) {
+      const groupId = xmlTag(block, "groupId");
+      const artifactId = xmlTag(block, "artifactId");
+      const version = xmlTag(block, "version");
+      if (groupId && artifactId && version) managedVersions.set(groupId + ":" + artifactId, version);
+    }
+  }
+
+  const projectText = text
+    .replace(/<dependencyManagement\b[^>]*>[\s\S]*?<\/dependencyManagement>/gi, "")
+    .replace(/<pluginManagement\b[^>]*>[\s\S]*?<\/pluginManagement>/gi, "")
+    .replace(/<plugins\b[^>]*>[\s\S]*?<\/plugins>/gi, "");
+  const blocks = projectText.match(/<dependency(?:\s[^>]*)?>[\s\S]*?<\/dependency>/gi) || [];
   for (const block of blocks) {
     const groupId = xmlTag(block, "groupId");
     const artifactId = xmlTag(block, "artifactId");
@@ -207,7 +223,7 @@ function parsePom(text: string, manifestPath: string) {
     dependencies.push({
       groupId,
       artifactId,
-      version: xmlTag(block, "version"),
+      version: xmlTag(block, "version") || managedVersions.get(groupId + ":" + artifactId) || null,
       scope,
       path: manifestPath,
       sourceKind: "maven",
@@ -344,7 +360,7 @@ export function parseManifestDependencies(
     const basename = manifestPath.split("/").pop()?.toLowerCase() || "";
     if (basename === "cargo.toml") {
       for (const dependency of parseCargoToml(text, manifestPath)) {
-        const key = dependency.packageName;
+        const key = dependency.alias + ":" + dependency.packageName;
         result.push({
           id: dependencyNodeId("rust", key),
           ecosystem: "rust",
