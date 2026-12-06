@@ -84,6 +84,10 @@ async function authenticateRequest(req: AuthenticatedRequest, res: Response): Pr
 }
 
 export async function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  const hasBearerToken = /^Bearer\s+\S+$/i.test(req.headers.authorization || "");
+  if (!hasBearerToken) {
+    return res.status(401).json({ error: "A valid Supabase Auth session is required." });
+  }
   if (!getSupabaseConfig()) {
     return res.status(503).json({ error: "Supabase Auth is not configured on the server." });
   }
