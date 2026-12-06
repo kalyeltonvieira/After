@@ -463,7 +463,7 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
             if (target) edges.push({
               from: from.id,
               to: target.id,
-              label: imported.kind === "package" ? "same-package" : "imports",
+              label: "imports",
               evidence: path + " " + imported.kind + " " + imported.specifier + " resolved to " + resolution.path + " (" + resolution.via + ")",
             });
           } else if (resolution.kind === "dependency") {
