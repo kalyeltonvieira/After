@@ -235,7 +235,8 @@ function parsePom(text: string, manifestPath: string) {
 const GRADLE_CONFIGURATIONS = [
   "api", "implementation", "compileOnly", "runtimeOnly", "compile",
   "testImplementation", "testCompileOnly", "testRuntimeOnly", "androidTestImplementation",
-  "annotationProcessor", "kapt", "ksp", "classpath", "enforcedPlatform",
+  "annotationProcessor", "kapt", "ksp", "classpath", "enforcedPlatform", "platform",
+  "debugImplementation", "releaseImplementation", "compileOnlyApi", "testFixturesImplementation", "testFixturesApi",
 ];
 
 function parseGradle(text: string, manifestPath: string) {
@@ -364,7 +365,7 @@ export function parseManifestDependencies(
         result.push({
           id: dependencyNodeId("rust", key),
           ecosystem: "rust",
-          name: key,
+          name: dependency.packageName,
           dependency: dependency.alias,
           packageName: dependency.packageName.replace(/-/g, "_"),
           version: dependency.version,
