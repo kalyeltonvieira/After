@@ -14,6 +14,7 @@ export interface ManifestDependency {
   groupId?: string;
   artifactId?: string;
   packagePrefixes: string[];
+  resolvedVersions?: string[];
   sourceKind: "cargo" | "maven" | "gradle";
 }
 
@@ -335,6 +336,69 @@ function parseVersionCatalog(text: string, manifestPath: string) {
   return dependencies;
 }
 
+
+function parseCargoLockVersions(text: string): Map<string, string[]> {
+  const versions = new Map<string, Set<string>>();
+  let current: { name?: string; version?: string; source?: string } | null = null;
+  const flush = () => {
+    if (!current?.name || !current.version || !current.source) return;
+    if (!/^(registry\+|git\+)/.test(current.source)) return;
+    const entries = versions.get(current.name) || new Set<string>();
+    entries.add(current.version);
+    versions.set(current.name, entries);
+  };
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = stripTomlComment(rawLine).trim();
+    if (line === "[[package]]") {
+      flush();
+      current = {};
+      continue;
+    }
+    if (!current) continue;
+    const match = line.match(/^(name|version|source)\s*=\s*["']([^"']+)["']$/);
+    if (match) current[match[1] as "name" | "version" | "source"] = match[2];
+  }
+  flush();
+  return new Map([...versions].map(([name, entries]) => [name, [...entries].sort()]));
+}
+
+function parseGradleLockVersions(text: string): Map<string, string[]> {
+  const versions = new Map<string, Set<string>>();
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const match = line.match(/^([^:]+):([^:]+):([^=]+)=/);
+    if (!match) continue;
+    const key = match[1].trim() + ":" + match[2].trim();
+    const version = match[3].trim();
+    if (!version) continue;
+    const entries = versions.get(key) || new Set<string>();
+    entries.add(version);
+    versions.set(key, entries);
+  }
+  return new Map([...versions].map(([name, entries]) => [name, [...entries].sort()]));
+}
+
+function nearestLockFile<T>(
+  manifestPath: string,
+  lockFiles: Array<[string, Map<string, T>]>,
+): Map<string, T> | undefined {
+  const manifestDirectory = manifestPath.includes("/")
+    ? manifestPath.slice(0, manifestPath.lastIndexOf("/"))
+    : "";
+  const candidates = lockFiles.filter(([lockPath]) => {
+    const lockDirectory = lockPath.includes("/") ? lockPath.slice(0, lockPath.lastIndexOf("/")) : "";
+    return lockDirectory === "" || manifestDirectory === lockDirectory || manifestDirectory.startsWith(lockDirectory + "/");
+  }).sort((a, b) => {
+    const aDirectory = a[0].includes("/") ? a[0].slice(0, a[0].lastIndexOf("/")) : "";
+    const bDirectory = b[0].includes("/") ? b[0].slice(0, b[0].lastIndexOf("/")) : "";
+    return bDirectory.length - aDirectory.length;
+  });
+  if (candidates.length > 0) return candidates[0][1];
+  return lockFiles.length === 1 ? lockFiles[0][1] : undefined;
+}
+
 function dependencyNodeId(ecosystem: ManifestEcosystem, key: string): string {
   const slug = key.toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 48);
   const digest = crypto.createHash("sha256").update(ecosystem + ":" + key).digest("hex").slice(0, 12);
@@ -355,6 +419,12 @@ export function parseManifestDependencies(
 ): ManifestDependency[] {
   const entries = configFiles instanceof Map ? configFiles : new Map(Object.entries(configFiles));
   const result: ManifestDependency[] = [];
+  const cargoLockFiles = [...entries]
+    .filter(([path]) => path.split("/").pop()?.toLowerCase() === "cargo.lock")
+    .map(([path, text]) => [path, parseCargoLockVersions(text)] as [string, Map<string, string[]>]);
+  const gradleLockFiles = [...entries]
+    .filter(([path]) => path.split("/").pop()?.toLowerCase() === "gradle.lockfile")
+    .map(([path, text]) => [path, parseGradleLockVersions(text)] as [string, Map<string, string[]>]);
 
   for (const [rawPath, text] of entries) {
     const manifestPath = rawPath.replace(/\\/g, "/").replace(/^\.\//, "");
@@ -372,6 +442,7 @@ export function parseManifestDependencies(
           scope: dependency.scope,
           manifestPath,
           packagePrefixes: [dependency.alias.replace(/-/g, "_"), dependency.packageName.replace(/-/g, "_")],
+          resolvedVersions: nearestLockFile(manifestPath, cargoLockFiles)?.get(dependency.packageName) || (dependency.version?.trim().startsWith("=") ? [dependency.version.trim().slice(1).trim()] : []),
           sourceKind: "cargo",
         });
       }
@@ -406,6 +477,7 @@ export function parseManifestDependencies(
           groupId: dependency.groupId,
           artifactId: dependency.artifactId,
           packagePrefixes: packagePrefixes(dependency.groupId, dependency.artifactId),
+          resolvedVersions: nearestLockFile(manifestPath, gradleLockFiles)?.get(key) || [],
           sourceKind: "gradle",
         });
       }
@@ -423,6 +495,7 @@ export function parseManifestDependencies(
           groupId: dependency.groupId,
           artifactId: dependency.artifactId,
           packagePrefixes: packagePrefixes(dependency.groupId, dependency.artifactId),
+          resolvedVersions: nearestLockFile(manifestPath, gradleLockFiles)?.get(key) || [],
           sourceKind: "gradle",
         });
       }

@@ -169,3 +169,22 @@ test("uses Maven dependencyManagement versions without treating managed-only ent
   assert.equal(dependencies[0].name, "org.example:shared-api");
   assert.equal(dependencies[0].version, "4.2.0");
 });
+
+test("uses Cargo.lock and Gradle dependency lockfiles as resolved package versions", () => {
+  const dependencies = parseManifestDependencies({
+    "Cargo.toml": '[dependencies]\nserde = "1.0"',
+    "Cargo.lock": [
+      '[[package]]',
+      'name = "serde"',
+      'version = "1.0.190"',
+      'source = "registry+https://github.com/rust-lang/crates.io-index"',
+    ].join("\n"),
+    "app/build.gradle.kts": 'dependencies { implementation("org.example:locked-lib:1.+") }',
+    "app/gradle.lockfile": "org.example:locked-lib:2.4.1=compileClasspath,runtimeClasspath",
+  });
+
+  const rust = dependencies.find((item) => item.ecosystem === "rust" && item.name === "serde");
+  const java = dependencies.find((item) => item.ecosystem === "java" && item.name === "org.example:locked-lib");
+  assert.deepEqual(rust?.resolvedVersions, ["1.0.190"]);
+  assert.deepEqual(java?.resolvedVersions, ["2.4.1"]);
+});
