@@ -86,10 +86,39 @@ async function readJsonFile<T>(filePath: string, fallback: T): Promise<T> {
 
 async function writeJsonAtomic(filePath: string, data: unknown): Promise<void> {
   const dir = path.dirname(filePath);
-  await fs.mkdir(dir, { recursive: true });
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   const tempPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-  await fs.writeFile(tempPath, JSON.stringify(data, null, 2), "utf8");
-  await fs.rename(tempPath, filePath);
+  let handle: Awaited<ReturnType<typeof fs.open>> | null = null;
+
+  try {
+    handle = await fs.open(tempPath, "wx", 0o600);
+    await handle.writeFile(JSON.stringify(data, null, 2), "utf8");
+    await handle.sync();
+    await handle.close();
+    handle = null;
+
+    await fs.rename(tempPath, filePath);
+
+    // Persist the directory entry as well as the file contents where supported.
+    try {
+      const directoryHandle = await fs.open(dir, "r");
+      try {
+        await directoryHandle.sync();
+      } finally {
+        await directoryHandle.close();
+      }
+    } catch (error: any) {
+      // Windows and some mounted filesystems do not support directory fsync.
+      if (!["EINVAL", "ENOTSUP", "EISDIR", "EPERM", "EACCES"].includes(String(error?.code || ""))) {
+        throw error;
+      }
+    }
+  } finally {
+    if (handle) await handle.close().catch(() => undefined);
+    await fs.unlink(tempPath).catch((error: any) => {
+      if (error?.code !== "ENOENT") throw error;
+    });
+  }
 }
 
 function projectFilePath(projectId: string): string {
