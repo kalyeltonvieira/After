@@ -154,6 +154,16 @@ export function useAuth() {
     return { ...data, requiresEmailConfirmation: !data.session };
   }, []);
 
+  const resendSignupConfirmation = useCallback(async (email: string) => {
+    if (!isSupabaseConfigured) throw new Error("Supabase is not configured.");
+    const { error } = await supabase.auth.resend({
+      type: "signup",
+      email: email.trim(),
+      options: { emailRedirectTo: `${window.location.origin}/` },
+    });
+    if (error) throw error;
+  }, []);
+
   const requestPasswordReset = useCallback(async (email: string) => {
     if (!isSupabaseConfigured) throw new Error("Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.");
     const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
@@ -224,7 +234,7 @@ export function useAuth() {
 
   return {
     user, loading, isPasswordRecovery, completePasswordRecovery,
-    signInWithEmail, signUpWithEmail, requestPasswordReset, updatePassword,
+    signInWithEmail, signUpWithEmail, resendSignupConfirmation, requestPasswordReset, updatePassword,
     loginWithGitHub, connectGitHub, signOut, updateUserProfile, deleteUserAccount,
     isGitHubConnected: Boolean(user?.providers?.includes("github")), profile,
   };
