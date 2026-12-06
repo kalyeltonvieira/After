@@ -1,4 +1,5 @@
 import { GoogleGenAI } from "@google/genai";
+import { redactSecrets } from "./services/sensitiveFileFilter.js";
 
 let aiInstance: GoogleGenAI | null = null;
 
@@ -28,6 +29,12 @@ export interface GenerateOptions {
 // Resilient model caller: tries primary model first, falls back on high-demand 503/429
 export async function generateContentWithFallback(options: GenerateOptions): Promise<string> {
   const ai = getGeminiAI();
+  // Final server-side safety boundary: every prompt is scrubbed immediately
+  // before leaving the application, regardless of which endpoint assembled it.
+  const safeContents = redactSecrets(options.contents);
+  const safeSystemInstruction = options.systemInstruction
+    ? redactSecrets(options.systemInstruction)
+    : undefined;
   const models = ["gemini-3.8-flash", "gemini-flash-latest", "gemini-3.1-flash-lite"];
 
   let lastError: any = null;
@@ -35,9 +42,9 @@ export async function generateContentWithFallback(options: GenerateOptions): Pro
     try {
       const response = await ai.models.generateContent({
         model,
-        contents: options.contents,
+        contents: safeContents,
         config: {
-          systemInstruction: options.systemInstruction,
+          systemInstruction: safeSystemInstruction,
           responseMimeType: options.responseMimeType,
           temperature: options.temperature ?? 0.2,
         },
