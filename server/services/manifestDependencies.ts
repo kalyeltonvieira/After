@@ -21,6 +21,8 @@ type MutableCargoDependency = {
   path?: string;
   git?: string;
   workspace?: boolean;
+  module?: string;
+  "version.ref"?: string;
 };
 
 function stripTomlComment(line: string): string {
@@ -85,7 +87,7 @@ function parseTomlValue(value: string): string | MutableCargoDependency | boolea
       const key = part.slice(0, equals).trim();
       const raw = part.slice(equals + 1).trim();
       if (key === "workspace") result.workspace = raw === "true";
-      else if (["version", "package", "path", "git"].includes(key)) (result as any)[key] = unquote(raw);
+      else if (["version", "package", "path", "git", "module", "version.ref"].includes(key)) (result as any)[key] = unquote(raw);
     }
     return result;
   }
@@ -187,7 +189,7 @@ function parseCargoToml(text: string, manifestPath: string) {
 }
 
 function xmlTag(block: string, name: string): string | null {
-  const match = block.match(new RegExp("<" + name + "\\\\s*>([\\\\s\\\\S]*?)</" + name + "\\\\s*>", "i"));
+  const match = block.match(new RegExp("<" + name + "\\s*>([\\s\\S]*?)</" + name + "\\s*>", "i"));
   return match ? match[1].trim() : null;
 }
 
@@ -221,7 +223,7 @@ const GRADLE_CONFIGURATIONS = [
 function parseGradle(text: string, manifestPath: string) {
   const dependencies: Array<{ groupId: string; artifactId: string; version: string | null; scope: string; path: string; sourceKind: "gradle" }> = [];
   const configurationPattern = new RegExp(
-    "\\\\b(" + GRADLE_CONFIGURATIONS.join("|") + ")\\\\s*(?:\\\\(\\\\s*(['\\"])([^'\\"\\\\s]+)\\\\2\\\\s*\\\\)|\\\\s+(['\\"])([^'\\"\\\\s]+)\\\\4)",
+    "\\b(" + GRADLE_CONFIGURATIONS.join("|") + ")\\s*(?:\\(\\s*(['\\"])([^'\\"\\\\s]+)\\2\\s*\\\\)|\\s+(['\\"])([^'\\"\\\\s]+)\\4)",
     "g",
   );
   for (const match of text.matchAll(configurationPattern)) {
@@ -239,7 +241,7 @@ function parseGradle(text: string, manifestPath: string) {
   }
 
   const mapPattern = new RegExp(
-    "\\\\b(" + GRADLE_CONFIGURATIONS.join("|") + ")\\\\s*\\\\(?\\\\s*group\\\\s*:\\\\s*(['\\"])([^'\\"]+)\\\\2\\\\s*,\\\\s*name\\\\s*:\\\\s*(['\\"])([^'\\"]+)\\\\4(?:\\\\s*,\\\\s*version\\\\s*:\\\\s*(['\\"])([^'\\"]+)\\\\6)?",
+    "\\b(" + GRADLE_CONFIGURATIONS.join("|") + ")\\s*\\(?\\s*group\\s*:\\s*(['\\"])([^'\\"]+)\\2\\s*,\\s*name\\s*:\\s*(['\\"])([^'\\"]+)\\4(?:\\s*,\\s*version\\s*:\\s*(['\\"])([^'\\"]+)\\6)?",
     "g",
   );
   for (const match of text.matchAll(mapPattern)) {
@@ -328,7 +330,7 @@ export function parseManifestDependencies(
   const result: ManifestDependency[] = [];
 
   for (const [rawPath, text] of entries) {
-    const manifestPath = rawPath.replace(/\\\\/g, "/").replace(/^\\.\\//, "");
+    const manifestPath = rawPath.replace(/\\/g, "/").replace(/^\.\//, "");
     const basename = manifestPath.split("/").pop()?.toLowerCase() || "";
     if (basename === "cargo.toml") {
       for (const dependency of parseCargoToml(text, manifestPath)) {
