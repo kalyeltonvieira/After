@@ -3,6 +3,8 @@ import type { User } from "@supabase/supabase-js";
 import { getInitialsAvatar } from "./avatar";
 import { getSupabaseAccessToken, isSupabaseConfigured, supabase } from "./supabase";
 
+const PASSWORD_RECOVERY_COMPLETED_EVENT = "after-password-recovery-completed";
+
 export interface UserPreferences {
   theme?: string;
   notifications?: boolean;
@@ -100,6 +102,9 @@ export function useAuth() {
       }
     };
 
+    const handlePasswordRecoveryComplete = () => setIsPasswordRecovery(false);
+    window.addEventListener(PASSWORD_RECOVERY_COMPLETED_EVENT, handlePasswordRecoveryComplete);
+
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === "INITIAL_SESSION") { void applySession(session); return; }
       if (event === "PASSWORD_RECOVERY") {
@@ -122,7 +127,11 @@ export function useAuth() {
       .then(({ data, error }) => { if (error) throw error; return applySession(data.session); })
       .catch(() => { if (active) { setUserState(null); setLoading(false); } });
 
-    return () => { active = false; subscription.unsubscribe(); };
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+      window.removeEventListener(PASSWORD_RECOVERY_COMPLETED_EVENT, handlePasswordRecoveryComplete);
+    };
   }, []);
 
   const signInWithEmail = useCallback(async (email: string, password: string) => {
@@ -159,6 +168,7 @@ export function useAuth() {
 
   const completePasswordRecovery = useCallback(() => {
     setIsPasswordRecovery(false);
+    window.dispatchEvent(new Event(PASSWORD_RECOVERY_COMPLETED_EVENT));
   }, []);
 
   // GitHub is a repository integration, not the AFTER account login.
