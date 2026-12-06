@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import {
   isSensitiveFilePath,
   sanitizeRepoRelativePath,
@@ -55,4 +56,15 @@ test("Security: filterSafeFilePaths removes sensitive paths from list", () => {
   const list = ["README.md", ".env", "src/index.ts", "service-account.json", "id_rsa"];
   const safe = filterSafeFilePaths(list);
   assert.deepEqual(safe, ["README.md", "src/index.ts"]);
+});
+
+const repositoryRouteSource = await readFile(
+  new URL("../server/routes/repository.ts", import.meta.url),
+  "utf8"
+);
+
+test("Security: repository file route never reads server-local files", () => {
+  assert.doesNotMatch(repositoryRouteSource, /from ["']node:fs(?:\/promises)?["']/);
+  assert.doesNotMatch(repositoryRouteSource, /\bprocess\.cwd\s*\(/);
+  assert.doesNotMatch(repositoryRouteSource, /\bfs\.(?:readFile|readFileSync|stat|readdir)\s*\(/);
 });
