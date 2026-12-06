@@ -4,7 +4,7 @@ import { requireGitHubUser } from "../auth.js";
 import { listProjectsByOwner, saveProjectDoc } from "../localStore.js";
 import { loadProjectContext } from "../projectContext.js";
 
-import { getGitHubToken, getPersistentGitHubToken, readEncryptedGitHubTokenCookie } from "../githubSession.js";
+import { getGitHubToken, getPersistentGitHubToken } from "../githubSession.js";
 import { parseGitHubRepo, getCompleteRepositoryTree, getGitBlobContent } from "../services/githubService.js";
 import { analyzeSource } from "../services/codeAnalyzer.js";
 import crypto from "node:crypto";
@@ -116,9 +116,7 @@ async function getProjectRepository(req: AuthenticatedRequest, rawProjectId: str
     throw Object.assign(new Error("This project is not connected to a valid GitHub repository."), { status: 400 });
   }
   const uid = req.user?.uid || "github-user";
-  let token = getGitHubToken(req.cookies?.after_github_session, uid)
-    || readEncryptedGitHubTokenCookie(req.cookies?.after_github_token)
-    || undefined;
+  let token = req.githubToken || getGitHubToken(req.cookies?.after_github_session, uid) || undefined;
   if (!token) {
     try {
       token = (await getPersistentGitHubToken(uid)) || undefined;
