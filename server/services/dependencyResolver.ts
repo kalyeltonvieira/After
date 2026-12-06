@@ -169,9 +169,9 @@ export function createDependencyResolver(input: ResolverInput) {
   const scopes = parseConfigScopes(configEntries);
   const builtins = new Set(["assert", "buffer", "child_process", "crypto", "events", "fs", "http", "https", "module", "os", "path", "process", "querystring", "stream", "timers", "url", "util", "worker_threads", "zlib"]);
 
-  function scopeFor(filePath: string): ConfigScope | undefined {
+  function scopesFor(filePath: string): ConfigScope[] {
     const normalized = normalizePath(filePath);
-    return scopes.find((scope) => isWithinDirectory(normalized, scope.directory));
+    return scopes.filter((scope) => isWithinDirectory(normalized, scope.directory));
   }
 
   function findFile(basePath: string): string | null {
@@ -234,7 +234,7 @@ export function createDependencyResolver(input: ResolverInput) {
     if (value.startsWith("node:")) return { kind: "builtin", name: value.slice(5) };
     if (isBuiltin(value) || builtins.has(value)) return { kind: "builtin", name: value };
 
-    const scope = scopeFor(from);
+    const applicableScopes = scopesFor(from);
     const importerDirectory = path.posix.dirname(from);
 
     if (value.startsWith(".")) {
@@ -242,7 +242,7 @@ export function createDependencyResolver(input: ResolverInput) {
       return resolved ? { kind: "file", path: resolved, via: "relative" } : null;
     }
 
-    if (scope) {
+    for (const scope of applicableScopes) {
       const mapped = resolveMappedTargets(scope, value, scope.aliases, "tsconfig-path");
       if (mapped) return mapped;
 
@@ -251,7 +251,7 @@ export function createDependencyResolver(input: ResolverInput) {
         if (mappedPackageImport) return mappedPackageImport;
       }
 
-      if (scope.packageName && value.startsWith(scope.packageName)) {
+      if (scope.packageName && (value === scope.packageName || value.startsWith(scope.packageName + "/"))) {
         const subpath = value === scope.packageName ? "." : "./" + value.slice(scope.packageName.length).replace(/^\/+/, "");
         const mappedSelfImport = resolveMappedTargets(scope, subpath, scope.packageExports, "package-import");
         if (mappedSelfImport) return mappedSelfImport;
