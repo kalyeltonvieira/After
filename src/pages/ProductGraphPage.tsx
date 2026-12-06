@@ -54,15 +54,28 @@ export function ProductGraphPage() {
   const graphViewportRef = useRef<HTMLDivElement>(null);
   const [graphViewport, setGraphViewport] = useState({ left: 0, top: 0, width: 980, height: 500 });
   const [visibleCardLimit, setVisibleCardLimit] = useState(60);
+  const graphViewportFrameRef = useRef<number | null>(null);
 
   const measureGraphViewport = () => {
-    const element = graphViewportRef.current;
-    if (!element) return;
-    setGraphViewport({
-      left: element.scrollLeft,
-      top: element.scrollTop,
-      width: Math.max(1, element.clientWidth - 32),
-      height: Math.max(1, element.clientHeight - 32),
+    if (graphViewportFrameRef.current !== null) return;
+    graphViewportFrameRef.current = window.requestAnimationFrame(() => {
+      graphViewportFrameRef.current = null;
+      const element = graphViewportRef.current;
+      if (!element) return;
+      const next = {
+        left: element.scrollLeft,
+        top: element.scrollTop,
+        width: Math.max(1, element.clientWidth - 32),
+        height: Math.max(1, element.clientHeight - 32),
+      };
+      setGraphViewport((current) =>
+        current.left === next.left &&
+        current.top === next.top &&
+        current.width === next.width &&
+        current.height === next.height
+          ? current
+          : next
+      );
     });
   };
 
@@ -72,11 +85,17 @@ export function ProductGraphPage() {
     measureGraphViewport();
     if (typeof ResizeObserver === "undefined") {
       window.addEventListener("resize", measureGraphViewport);
-      return () => window.removeEventListener("resize", measureGraphViewport);
+      return () => {
+        window.removeEventListener("resize", measureGraphViewport);
+        if (graphViewportFrameRef.current !== null) window.cancelAnimationFrame(graphViewportFrameRef.current);
+      };
     }
     const observer = new ResizeObserver(measureGraphViewport);
     observer.observe(element);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (graphViewportFrameRef.current !== null) window.cancelAnimationFrame(graphViewportFrameRef.current);
+    };
   }, [currentProject?.id]);
 
   useEffect(() => {
@@ -226,14 +245,17 @@ export function ProductGraphPage() {
   };
 
   const adjacency = useMemo(() => buildNodeAdjacency(graphEdges), [graphEdges]);
-  const graphNeighborhood = selectedNode
-    ? new Set([selectedNode.id, ...(adjacency.get(selectedNode.id) || [])])
-    : new Set<string>();
+  const graphNeighborhood = useMemo(
+    () => selectedNode ? new Set([selectedNode.id, ...(adjacency.get(selectedNode.id) || [])]) : new Set<string>(),
+    [selectedNode?.id, adjacency],
+  );
 
-  const visibleGraphNodes =
-    focusGraph && selectedNode
+  const visibleGraphNodes = useMemo(
+    () => focusGraph && selectedNode
       ? filteredNodes.filter((node) => graphNeighborhood.has(node.id))
-      : filteredNodes;
+      : filteredNodes,
+    [focusGraph, selectedNode?.id, filteredNodes, graphNeighborhood],
+  );
 
   const graphColumns = Math.max(
     4,
