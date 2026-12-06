@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { authenticatedHeaders } from "../lib/api";
 import {
   Layers,
@@ -25,6 +25,7 @@ import { useLanguage } from "../context/LanguageContext";
 import { GraphNode, NodeType, VulnerabilityScanReport, VulnerabilityScanHistory } from "../types";
 import { StatusBadge } from "../components/StatusBadge";
 import { EmptyState } from "../components/EmptyState";
+import { buildNodeAdjacency, getViewportEdges, getViewportNodeIds } from "../lib/graphRendering";
 
 export function ProductGraphPage() {
   const {
@@ -50,6 +51,33 @@ export function ProductGraphPage() {
   const [vulnerabilityHistory, setVulnerabilityHistory] = useState<VulnerabilityScanHistory | null>(null);
   const [securityScanning, setSecurityScanning] = useState(false);
   const [securityError, setSecurityError] = useState<string | null>(null);
+  const graphViewportRef = useRef<HTMLDivElement>(null);
+  const [graphViewport, setGraphViewport] = useState({ left: 0, top: 0, width: 980, height: 500 });
+  const [visibleCardLimit, setVisibleCardLimit] = useState(60);
+
+  const measureGraphViewport = () => {
+    const element = graphViewportRef.current;
+    if (!element) return;
+    setGraphViewport({
+      left: element.scrollLeft,
+      top: element.scrollTop,
+      width: Math.max(1, element.clientWidth - 32),
+      height: Math.max(1, element.clientHeight - 32),
+    });
+  };
+
+  useEffect(() => {
+    const element = graphViewportRef.current;
+    if (!element) return;
+    measureGraphViewport();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measureGraphViewport);
+      return () => window.removeEventListener("resize", measureGraphViewport);
+    }
+    const observer = new ResizeObserver(measureGraphViewport);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [currentProject?.id]);
 
   useEffect(() => {
     if (graphNodes.length > 0 && (!selectedNode || !graphNodes.find((n) => n.id === selectedNode.id))) {
@@ -197,12 +225,9 @@ export function ProductGraphPage() {
     }
   };
 
+  const adjacency = useMemo(() => buildNodeAdjacency(graphEdges), [graphEdges]);
   const graphNeighborhood = selectedNode
-    ? new Set([
-        selectedNode.id,
-        ...graphEdges.filter((edge) => edge.from === selectedNode.id).map((edge) => edge.to),
-        ...graphEdges.filter((edge) => edge.to === selectedNode.id).map((edge) => edge.from),
-      ])
+    ? new Set([selectedNode.id, ...(adjacency.get(selectedNode.id) || [])])
     : new Set<string>();
 
   const visibleGraphNodes =
@@ -219,7 +244,7 @@ export function ProductGraphPage() {
   const graphCanvasWidth = Math.max(980, graphColumns * graphCellWidth + 60);
   const graphRows = Math.ceil(visibleGraphNodes.length / graphColumns);
   const graphCanvasHeight = Math.max(430, graphRows * graphCellHeight + 80);
-  const graphPositions = new Map<string, { x: number; y: number }>(
+  const graphPositions = useMemo(() => new Map<string, { x: number; y: number }>(
     visibleGraphNodes.map((node, index) => [
       node.id,
       {
@@ -227,7 +252,38 @@ export function ProductGraphPage() {
         y: 45 + Math.floor(index / graphColumns) * graphCellHeight,
       },
     ])
+  ), [visibleGraphNodes, graphColumns]);
+  const viewportNodeIds = useMemo(
+    () => getViewportNodeIds(
+      visibleGraphNodes,
+      graphPositions,
+      { width: graphViewport.width, height: graphViewport.height },
+      { x: -graphViewport.left, y: -graphViewport.top },
+      graphZoom,
+      180,
+    ),
+    [visibleGraphNodes, graphPositions, graphViewport, graphZoom],
   );
+  const renderedGraphNodes = useMemo(
+    () => visibleGraphNodes.filter((node) => viewportNodeIds.has(node.id)),
+    [visibleGraphNodes, viewportNodeIds],
+  );
+  const positionedEdges = useMemo(
+    () => graphEdges.filter((edge) => graphPositions.has(edge.from) && graphPositions.has(edge.to)),
+    [graphEdges, graphPositions],
+  );
+  const renderedGraphEdges = useMemo(
+    () => getViewportEdges(positionedEdges, viewportNodeIds),
+    [positionedEdges, viewportNodeIds],
+  );
+  const outgoingEdgeCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const edge of graphEdges) counts.set(edge.from, (counts.get(edge.from) || 0) + 1);
+    return counts;
+  }, [graphEdges]);
+  const displayedNodes = filteredNodes.slice(0, visibleCardLimit);
+
+  useEffect(() => setVisibleCardLimit(60), [filterLayer, currentProject?.id]);
 
   return (
     <div className="p-6 sm:p-8 max-w-7xl mx-auto space-y-6">
@@ -562,7 +618,11 @@ export function ProductGraphPage() {
               </div>
             </div>
 
-            <div className="overflow-auto max-h-[650px] bg-zinc-50/40 dark:bg-zinc-950/30 p-4">
+            <div
+              ref={graphViewportRef}
+              onScroll={measureGraphViewport}
+              className="overflow-auto max-h-[650px] bg-zinc-50/40 dark:bg-zinc-950/30 p-4"
+            >
               <div
                 className="origin-top-left"
                 style={{
@@ -576,7 +636,7 @@ export function ProductGraphPage() {
                   viewBox={`0 0 ${graphCanvasWidth} ${graphCanvasHeight}`}
                   className="overflow-visible"
                 >
-                  {graphEdges.map((edge, index) => {
+                  {renderedGraphEdges.map((edge, index) => {
                     const from = graphPositions.get(edge.from);
                     const to = graphPositions.get(edge.to);
                     if (!from || !to) return null;
@@ -597,16 +657,11 @@ export function ProductGraphPage() {
                     );
                   })}
 
-                  {visibleGraphNodes.map((node) => {
+                  {renderedGraphNodes.map((node) => {
                     const pos = graphPositions.get(node.id) || { x: 40, y: 45 };
                     const selected = selectedNode?.id === node.id;
                     const connected = selectedNode
-                      ? node.id === selectedNode.id ||
-                        graphEdges.some(
-                          (edge) =>
-                            (edge.from === selectedNode.id && edge.to === node.id) ||
-                            (edge.to === selectedNode.id && edge.from === node.id)
-                        )
+                      ? node.id === selectedNode.id || (adjacency.get(selectedNode.id)?.has(node.id) ?? false)
                       : true;
                     return (
                       <g
@@ -675,9 +730,9 @@ export function ProductGraphPage() {
 
               {/* Grid of Interactive Architecture Nodes */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 py-4">
-                {filteredNodes.map((node) => {
+                {displayedNodes.map((node) => {
                   const isSelected = selectedNode?.id === node.id;
-                  const outgoing = getOutgoingEdges(node.id);
+                  const outgoingCount = outgoingEdgeCounts.get(node.id) || 0;
 
                   return (
                     <div
@@ -730,12 +785,29 @@ export function ProductGraphPage() {
 
                       <div className="mt-3 pt-2 border-t border-zinc-100 dark:border-zinc-800/80 flex items-center justify-between text-[10px] text-zinc-400 font-mono tabular-nums">
                         <span>{node.changesCount} {isPt ? "alterações registradas" : "recorded changes"}</span>
-                        {outgoing.length > 0 && <span>{outgoing.length} {isPt ? "conexões" : "connections"}</span>}
+                        {outgoingCount > 0 && <span>{outgoingCount} {isPt ? "conexões" : "connections"}</span>}
                       </div>
                     </div>
                   );
                 })}
               </div>
+
+              {visibleCardLimit < filteredNodes.length && (
+                <div className="pt-3 text-center">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCardLimit((limit) => Math.min(filteredNodes.length, limit + 60))}
+                    className="rounded-xl border border-zinc-200 px-4 py-2 text-[11px] font-medium text-zinc-500 transition-colors hover:border-zinc-400 hover:text-zinc-900 dark:border-zinc-700 dark:hover:border-zinc-500 dark:hover:text-zinc-100"
+                  >
+                    {isPt
+                      ? `Carregar mais nós (${Math.min(60, filteredNodes.length - visibleCardLimit)} de ${filteredNodes.length - visibleCardLimit})`
+                      : `Load more nodes (${Math.min(60, filteredNodes.length - visibleCardLimit)} of ${filteredNodes.length - visibleCardLimit})`}
+                  </button>
+                  <p className="mt-2 text-[10px] text-zinc-400">
+                    {isPt ? `Exibindo ${displayedNodes.length} de ${filteredNodes.length} nós` : `Showing ${displayedNodes.length} of ${filteredNodes.length} nodes`}
+                  </p>
+                </div>
+              )}
 
               {/* Graph legend */}
               <div className="pt-4 border-t border-zinc-100 dark:border-zinc-800 flex flex-wrap items-center gap-4 text-[11px] text-zinc-500 dark:text-zinc-400 font-mono">
