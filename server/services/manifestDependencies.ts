@@ -195,7 +195,7 @@ function xmlTag(block: string, name: string): string | null {
 
 function parsePom(text: string, manifestPath: string) {
   const dependencies: Array<{ groupId: string; artifactId: string; version: string | null; scope: string; path: string; sourceKind: "maven" }> = [];
-  const blocks = text.match(/<dependency(?:\\s[^>]*)?>[\\s\\S]*?<\\/dependency>/gi) || [];
+  const blocks = text.match(/<dependency(?:\s[^>]*)?>[\s\S]*?<\/dependency>/gi) || [];
   for (const block of blocks) {
     const groupId = xmlTag(block, "groupId");
     const artifactId = xmlTag(block, "artifactId");
@@ -223,6 +223,9 @@ const GRADLE_CONFIGURATIONS = [
 function parseGradle(text: string, manifestPath: string) {
   const dependencies: Array<{ groupId: string; artifactId: string; version: string | null; scope: string; path: string; sourceKind: "gradle" }> = [];
   const configurationPattern = new RegExp(
+    "\\b(" + GRADLE_CONFIGURATIONS.join("|") + ")\\s*(?:\\(\\s*(['\"])([^'\"]+)\\2\\s*\\)|\\s+(['\"])([^'\"]+)\\4)",
+    "g",
+  );
     "\\b(" + GRADLE_CONFIGURATIONS.join("|") + ")\\s*(?:\\(\\s*(['\\"])([^'\\"\\\\s]+)\\2\\s*\\\\)|\\s+(['\\"])([^'\\"\\\\s]+)\\4)",
     "g",
   );
@@ -241,6 +244,9 @@ function parseGradle(text: string, manifestPath: string) {
   }
 
   const mapPattern = new RegExp(
+    "\\b(" + GRADLE_CONFIGURATIONS.join("|") + ")\\s*\\(?\\s*group\\s*:\\s*(['\"])([^'\"]+)\\2\\s*,\\s*name\\s*:\\s*(['\"])([^'\"]+)\\4(?:\\s*,\\s*version\\s*:\\s*(['\"])([^'\"]+)\\6)?",
+    "g",
+  );
     "\\b(" + GRADLE_CONFIGURATIONS.join("|") + ")\\s*\\(?\\s*group\\s*:\\s*(['\\"])([^'\\"]+)\\2\\s*,\\s*name\\s*:\\s*(['\\"])([^'\\"]+)\\4(?:\\s*,\\s*version\\s*:\\s*(['\\"])([^'\\"]+)\\6)?",
     "g",
   );
@@ -365,7 +371,7 @@ export function parseManifestDependencies(
           sourceKind: "maven",
         });
       }
-    } else if (/^build\\.gradle(?:\\.kts)?$/i.test(basename)) {
+    } else if (/^build\.gradle(?:\.kts)?$/i.test(basename)) {
       for (const dependency of parseGradle(text, manifestPath)) {
         const key = dependency.groupId + ":" + dependency.artifactId;
         result.push({
@@ -382,7 +388,7 @@ export function parseManifestDependencies(
           sourceKind: "gradle",
         });
       }
-    } else if (/^libs\\.versions\\.toml$/i.test(basename)) {
+    } else if (/^libs\.versions\.toml$/i.test(basename)) {
       for (const dependency of parseVersionCatalog(text, manifestPath)) {
         const key = dependency.groupId + ":" + dependency.artifactId;
         result.push({
