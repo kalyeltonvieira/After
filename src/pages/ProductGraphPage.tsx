@@ -96,7 +96,7 @@ export function ProductGraphPage() {
       observer.disconnect();
       if (graphViewportFrameRef.current !== null) window.cancelAnimationFrame(graphViewportFrameRef.current);
     };
-  }, [currentProject?.id]);
+  }, [currentProject?.id, graphNodes.length]);
 
   useEffect(() => {
     if (graphNodes.length > 0 && (!selectedNode || !graphNodes.find((n) => n.id === selectedNode.id))) {
