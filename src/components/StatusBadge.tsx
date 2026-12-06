@@ -1,5 +1,6 @@
 import React from "react";
 import { SeverityLevel, ConfidenceLevel } from "../types";
+import { useLanguage } from "../context/LanguageContext";
 
 interface StatusBadgeProps {
   label: string;
@@ -43,7 +44,7 @@ export function StatusBadge({
 
   return (
     <span
-      className={`inline-flex items-center rounded-full border font-medium whitespace-nowrap leading-none transition-colors ${sizeClasses} ${getStyles()} ${className}`}
+      className={`inline-flex items-center rounded-md border font-medium whitespace-nowrap leading-none transition-colors ${sizeClasses} ${getStyles()} ${className}`}
     >
       {label}
     </span>
@@ -51,29 +52,51 @@ export function StatusBadge({
 }
 
 export function SeverityBadge({ severity }: { severity: SeverityLevel }) {
+  const { language } = useLanguage();
+  const isPt = language === "pt";
   const variantMap: Record<SeverityLevel, "neutral" | "warning" | "danger" | "info"> = {
     low: "neutral",
     medium: "info",
     high: "warning",
     critical: "danger",
   };
-  return <StatusBadge label={severity.toUpperCase()} variant={variantMap[severity]} />;
+  const labels: Record<SeverityLevel, string> = isPt
+    ? { low: "BAIXA", medium: "MÉDIA", high: "ALTA", critical: "CRÍTICA" }
+    : { low: "LOW", medium: "MEDIUM", high: "HIGH", critical: "CRITICAL" };
+  return <StatusBadge label={labels[severity] || severity.toUpperCase()} variant={variantMap[severity]} />;
 }
 
 export function ConfidenceBadge({ confidence }: { confidence: ConfidenceLevel }) {
+  const { language } = useLanguage();
+  const isPt = language === "pt";
   const variantMap: Record<ConfidenceLevel, "neutral" | "info" | "success"> = {
     low: "neutral",
     medium: "info",
     high: "success",
   };
-  return <StatusBadge label={`${confidence.toUpperCase()} CONFIDENCE`} variant={variantMap[confidence]} />;
+  const label = isPt
+    ? { low: "CONFIANÇA BAIXA", medium: "CONFIANÇA MÉDIA", high: "ALTA CONFIANÇA" }[confidence]
+    : `${confidence.toUpperCase()} CONFIDENCE`;
+  return <StatusBadge label={label || `${confidence.toUpperCase()} CONFIDENCE`} variant={variantMap[confidence]} />;
 }
 
 export function KnowledgeBadge({ status }: { status: "KNOWN" | "INFERRED" | "UNKNOWN" | string }) {
+  const { language } = useLanguage();
   const normalized = status.toUpperCase();
   let variant: "known" | "inferred" | "unknown" = "known";
   if (normalized === "INFERRED") variant = "inferred";
   if (normalized === "UNKNOWN") variant = "unknown";
 
-  return <StatusBadge label={normalized} variant={variant} />;
+  const label =
+    language === "pt"
+      ? normalized === "KNOWN"
+        ? "CONHECIDO"
+        : normalized === "INFERRED"
+        ? "INFERIDO"
+        : normalized === "UNKNOWN"
+        ? "DESCONHECIDO"
+        : normalized
+      : normalized;
+
+  return <StatusBadge label={label} variant={variant} />;
 }

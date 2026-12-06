@@ -1,14 +1,11 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   User,
-  Settings,
   Palette,
   Bell,
   Shield,
-  Trash2,
   Check,
   AlertCircle,
-  LogOut,
   Sun,
   Moon,
   Laptop,
@@ -19,17 +16,46 @@ import {
 import { useAuth } from "../lib/auth";
 import { useProject } from "../context/ProjectContext";
 import { useTheme } from "../context/ThemeContext";
-import { useLanguage, Language } from "../context/LanguageContext";
+import { useLanguage } from "../context/LanguageContext";
+import { useToast } from "../context/ToastContext";
+import { authenticatedHeaders } from "../lib/api";
+import { Switch } from "../components/Switch";
 import { ThemeMode } from "../types";
 import { getInitialsAvatar } from "../lib/avatar";
-import { storage } from "../lib/firebase";
-import { getDownloadURL, ref as storageRef, uploadBytes } from "firebase/storage";
+
+async function fileToResizedAvatarDataUrl(file: File, maxDimension = 256): Promise<string> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error("Não foi possível decodificar a imagem selecionada."));
+      image.src = objectUrl;
+    });
+
+    const scale = Math.min(1, maxDimension / Math.max(img.width || maxDimension, img.height || maxDimension));
+    const width = Math.max(1, Math.round((img.width || maxDimension) * scale));
+    const height = Math.max(1, Math.round((img.height || maxDimension) * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas unavailable.");
+    ctx.drawImage(img, 0, 0, width, height);
+    return canvas.toDataURL("image/webp", 0.85);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
 
 export function SettingsPage() {
-  const { user, profile, updateUserProfile, signOut, deleteUserAccount } = useAuth();
+  const { user, profile, updateUserProfile, deleteUserAccount } = useAuth();
   const { currentProject, deleteCurrentProject } = useProject();
   const { theme, setTheme } = useTheme();
   const { language, setLanguage, t } = useLanguage();
+  const { toast } = useToast();
+  const isPt = language === "pt";
 
   const [activeTab, setActiveTab] = useState<"profile" | "appearance" | "preferences" | "danger">(
     "profile"
@@ -39,18 +65,77 @@ export function SettingsPage() {
   const [displayName, setDisplayName] = useState(profile?.displayName || "");
   const [username, setUsername] = useState(profile?.username || "");
   const [bio, setBio] = useState(profile?.bio || "");
+  const [usernameStatus, setUsernameStatus] = useState<"idle" | "checking" | "available" | "taken" | "invalid">("idle");
+  const [usernameReason, setUsernameReason] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [deletingProject, setDeletingProject] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
   const photoInputRef = useRef<HTMLInputElement>(null);
 
   // Danger Zone Modals
   const [showDeleteProjectConfirm, setShowDeleteProjectConfirm] = useState(false);
   const [showDeleteAccountConfirm, setShowDeleteAccountConfirm] = useState(false);
 
+  useEffect(() => {
+    if (!profile) return;
+    setDisplayName(profile.displayName || "");
+    setUsername(profile.username || "");
+    setBio(profile.bio || "");
+  }, [profile]);
+
+  useEffect(() => {
+    const normalized = username.trim().toLowerCase();
+    const current = (profile?.username || "").trim().toLowerCase();
+    if (!normalized || normalized === current) {
+      setUsernameStatus("idle");
+      setUsernameReason(null);
+      return;
+    }
+    if (normalized.length < 2) {
+      setUsernameStatus("invalid");
+      setUsernameReason(isPt ? "Mínimo de 2 caracteres." : "Minimum 2 characters.");
+      return;
+    }
+    let cancelled = false;
+    setUsernameStatus("checking");
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/projects/validate-username?username=${encodeURIComponent(normalized)}`, {
+          credentials: "include",
+          headers: await authenticatedHeaders(),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (cancelled) return;
+        if (body.available === true) {
+          setUsernameStatus("available");
+          setUsernameReason(null);
+        } else {
+          setUsernameStatus(res.ok ? "taken" : "invalid");
+          setUsernameReason(body.reason || (isPt ? "Nome de usuário indisponível." : "Username unavailable."));
+        }
+      } catch {
+        if (!cancelled) {
+          setUsernameStatus("idle");
+          setUsernameReason(null);
+        }
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [username, profile?.username, isPt]);
+
   const handleProfileSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (usernameStatus === "taken" || usernameStatus === "invalid") {
+      setSaveError(usernameReason || (isPt ? "Escolha um nome de usuário válido." : "Choose a valid username."));
+      return;
+    }
     setSaving(true);
     setSaveError(null);
     setSaveSuccess(false);
@@ -62,9 +147,12 @@ export function SettingsPage() {
         bio,
       });
       setSaveSuccess(true);
+      toast.success(isPt ? "Perfil atualizado" : "Profile updated");
       setTimeout(() => setSaveSuccess(false), 3000);
     } catch (err: any) {
-      setSaveError(err?.message || "Failed to update profile");
+      const msg = err?.message || (isPt ? "Falha ao atualizar perfil." : "Failed to update profile");
+      setSaveError(msg);
+      toast.error(isPt ? "Erro ao salvar perfil" : "Error saving profile", msg);
     } finally {
       setSaving(false);
     }
@@ -78,25 +166,29 @@ export function SettingsPage() {
     };
     try {
       await updateUserProfile({ preferences: newPrefs });
-    } catch (err) {
-      console.error("Failed to update preferences:", err);
+      toast.success(isPt ? "Preferência atualizada" : "Preference updated");
+    } catch (err: any) {
+      toast.error(
+        isPt ? "Erro ao atualizar preferência" : "Failed to update preference",
+        err?.message || String(err)
+      );
     }
   };
 
   return (
     <div className="p-6 sm:p-8 max-w-4xl mx-auto space-y-6">
       {/* Header */}
-      <div className="pb-4 border-b border-zinc-200/70 dark:border-zinc-850">
-        <h1 className="text-2xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
+      <div className="pb-5 border-b border-zinc-200/70 dark:border-zinc-800">
+        <h1 className="text-2xl sm:text-3xl font-semibold tracking-[-0.03em] text-zinc-950 dark:text-zinc-50">
           {t("settings_title")}
         </h1>
-        <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
+        <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1.5">
           {t("settings_subtitle")}
         </p>
       </div>
 
       {/* Tabs */}
-      <div className="flex items-center space-x-1 border-b border-zinc-200 dark:border-zinc-800 pb-px">
+      <div className="flex items-center space-x-2 border-b border-zinc-200 dark:border-zinc-800 pb-px overflow-x-auto">
         {[
           { id: "profile", label: t("settings_tab_profile"), icon: User },
           { id: "appearance", label: t("settings_tab_appearance"), icon: Palette },
@@ -110,13 +202,13 @@ export function SettingsPage() {
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id as any)}
-              className={`flex items-center space-x-2 px-3.5 py-2 text-xs font-medium border-b-2 -mb-px transition-colors cursor-pointer ${
+              className={`flex items-center space-x-2 px-4 py-2.5 text-sm font-medium border-b-2 -mb-px transition-colors cursor-pointer whitespace-nowrap ${
                 isActive
                   ? "border-zinc-900 text-zinc-900 dark:border-zinc-100 dark:text-zinc-100 font-semibold"
                   : "border-transparent text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"
               }`}
             >
-              <Icon className="w-3.5 h-3.5" />
+              <Icon className="w-4 h-4" />
               <span>{tab.label}</span>
             </button>
           );
@@ -127,15 +219,15 @@ export function SettingsPage() {
       {activeTab === "profile" && (
         <div className="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900/40 p-6 space-y-6">
           {saveSuccess && (
-            <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 text-emerald-700 dark:text-emerald-400 text-xs flex items-center space-x-2">
-              <Check className="w-4 h-4" />
-              <span>Profile updated successfully</span>
+            <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-400 text-xs flex items-center space-x-2">
+              <Check className="w-4 h-4 shrink-0" />
+              <span>{isPt ? "Perfil atualizado com sucesso" : "Profile updated successfully"}</span>
             </div>
           )}
 
           {saveError && (
-            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 text-rose-700 dark:text-rose-400 text-xs flex items-center space-x-2">
-              <AlertCircle className="w-4 h-4" />
+            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-400 text-xs flex items-center space-x-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{saveError}</span>
             </div>
           )}
@@ -153,11 +245,11 @@ export function SettingsPage() {
                   if (!file || !user) return;
 
                   if (!file.type.startsWith("image/")) {
-                    setSaveError("Selecione um arquivo de imagem.");
+                    setSaveError(isPt ? "Selecione um arquivo de imagem válido." : "Select a valid image file.");
                     return;
                   }
                   if (file.size > 5 * 1024 * 1024) {
-                    setSaveError("A imagem deve ter no máximo 5 MB.");
+                    setSaveError(isPt ? "A imagem deve ter no máximo 5 MB." : "Image size must not exceed 5 MB.");
                     return;
                   }
 
@@ -165,22 +257,15 @@ export function SettingsPage() {
                   setSaveError(null);
                   setSaveSuccess(false);
                   try {
-                    const extension = file.name.split(".").pop()?.toLowerCase() || "jpg";
-                    const imageRef = storageRef(
-                      storage,
-                      `profile-images/${user.uid}/${Date.now()}-${crypto.randomUUID()}.${extension}`
-                    );
-                    await uploadBytes(imageRef, file, {
-                      contentType: file.type,
-                      cacheControl: "public,max-age=31536000,immutable",
-                    });
-                    const photoURL = await getDownloadURL(imageRef);
+                    const photoURL = await fileToResizedAvatarDataUrl(file);
                     await updateUserProfile({ photoURL });
                     setSaveSuccess(true);
+                    toast.success(isPt ? "Foto atualizada" : "Photo updated");
                     setTimeout(() => setSaveSuccess(false), 3000);
                   } catch (err: any) {
-                    console.error("Profile photo upload failed:", err);
-                    setSaveError(err?.message || "Não foi possível atualizar a foto de perfil.");
+                    const msg = err?.message || (isPt ? "Não foi possível atualizar a foto de perfil." : "Could not update profile photo.");
+                    setSaveError(msg);
+                    toast.error(isPt ? "Erro na foto" : "Photo error", msg);
                   } finally {
                     setUploadingPhoto(false);
                   }
@@ -192,8 +277,8 @@ export function SettingsPage() {
                 disabled={uploadingPhoto}
                 onClick={() => photoInputRef.current?.click()}
                 className="group relative w-14 h-14 rounded-full cursor-pointer disabled:cursor-wait disabled:opacity-70 focus:outline-none focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100"
-                title={language === "pt" ? "Alterar foto de perfil" : "Change profile photo"}
-                aria-label={language === "pt" ? "Alterar foto de perfil" : "Change profile photo"}
+                title={isPt ? "Alterar foto de perfil" : "Change profile photo"}
+                aria-label={isPt ? "Alterar foto de perfil" : "Change profile photo"}
               >
                 <img
                   src={
@@ -215,9 +300,9 @@ export function SettingsPage() {
 
               <div>
                 <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                  {profile?.displayName || user?.displayName || "User"}
+                  {profile?.displayName || user?.displayName || (isPt ? "Usuário" : "User")}
                 </p>
-                <p className="text-[11px] text-zinc-400 font-mono">{user?.email}</p>
+                {user?.email && <p className="text-[11px] text-zinc-400 font-mono">{user.email}</p>}
                 <button
                   type="button"
                   disabled={uploadingPhoto}
@@ -225,8 +310,8 @@ export function SettingsPage() {
                   className="mt-1 text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white cursor-pointer disabled:cursor-wait"
                 >
                   {uploadingPhoto
-                    ? (language === "pt" ? "Enviando..." : "Uploading...")
-                    : (language === "pt" ? "Alterar foto" : "Change photo")}
+                    ? (isPt ? "Enviando..." : "Uploading...")
+                    : (isPt ? "Alterar foto" : "Change photo")}
                 </button>
               </div>
             </div>
@@ -234,7 +319,7 @@ export function SettingsPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
               <div>
                 <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
-                  Display Name
+                  {isPt ? "Nome de Exibição" : "Display Name"}
                 </label>
                 <input
                   type="text"
@@ -246,9 +331,20 @@ export function SettingsPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
-                  Username
-                </label>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                    {isPt ? "Nome de Usuário" : "Username"}
+                  </label>
+                  {usernameStatus === "checking" && (
+                    <span className="text-[10px] font-mono text-zinc-400">{isPt ? "Verificando…" : "Checking…"}</span>
+                  )}
+                  {usernameStatus === "available" && (
+                    <span className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400">{isPt ? "Disponível" : "Available"}</span>
+                  )}
+                  {(usernameStatus === "taken" || usernameStatus === "invalid") && (
+                    <span className="text-[10px] font-mono text-rose-600 dark:text-rose-400">{usernameReason}</span>
+                  )}
+                </div>
                 <input
                   type="text"
                   required
@@ -263,13 +359,13 @@ export function SettingsPage() {
 
             <div>
               <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
-                Bio
+                {isPt ? "Biografia" : "Bio"}
               </label>
               <textarea
                 rows={3}
                 value={bio}
                 onChange={(e) => setBio(e.target.value)}
-                placeholder="Software architect and maintainer..."
+                placeholder={isPt ? "Arquiteto(a) de software e mantenedor(a)..." : "Software architect and maintainer..."}
                 className="w-full px-3.5 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 text-xs resize-none"
               />
             </div>
@@ -277,10 +373,12 @@ export function SettingsPage() {
             <div className="pt-2 flex justify-end">
               <button
                 type="submit"
-                disabled={saving}
+                disabled={saving || usernameStatus === "taken" || usernameStatus === "invalid"}
                 className="px-4 py-2.5 rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 text-xs font-medium hover:opacity-90 cursor-pointer shadow-xs disabled:opacity-50"
               >
-                {saving ? "Saving Changes..." : "Save Profile"}
+                {saving
+                  ? (isPt ? "Salvando alterações..." : "Saving Changes...")
+                  : (isPt ? "Salvar Perfil" : "Save Profile")}
               </button>
             </div>
           </form>
@@ -315,7 +413,7 @@ export function SettingsPage() {
                 }`}
               >
                 <div className="flex items-center space-x-3">
-                  <span className="text-xl">🇧🇷</span>
+                  <span className="w-8 h-8 rounded-lg bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center font-mono text-xs font-semibold text-zinc-700 dark:text-zinc-200">PT</span>
                   <div className="text-left">
                     <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                       {t("settings_lang_pt")}
@@ -340,7 +438,7 @@ export function SettingsPage() {
                 }`}
               >
                 <div className="flex items-center space-x-3">
-                  <span className="text-xl">🇺🇸</span>
+                  <span className="w-8 h-8 rounded-lg bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center font-mono text-xs font-semibold text-zinc-700 dark:text-zinc-200">EN</span>
                   <div className="text-left">
                     <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                       {t("settings_lang_en")}
@@ -402,54 +500,57 @@ export function SettingsPage() {
       {/* Tab: Preferences */}
       {activeTab === "preferences" && (
         <div className="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900/40 p-6 space-y-4 divide-y divide-zinc-100 dark:divide-zinc-800">
-          <div className="flex items-center justify-between pb-4">
+          <div className="flex items-center justify-between gap-4 pb-4">
             <div>
               <h4 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                Continuous AI Scan
+                {isPt ? "Varredura Contínua com IA" : "Continuous AI Scan"}
               </h4>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                Automatically detect dependency drift and anomalies when new commits are logged.
+                {isPt
+                  ? "Detecta automaticamente deriva de dependências e anomalias quando novos commits são registrados."
+                  : "Automatically detect dependency drift and anomalies when new commits are logged."}
               </p>
             </div>
-            <input
-              type="checkbox"
+            <Switch
+              id="pref-auto-analysis"
               checked={profile?.preferences?.autoAnalysis ?? true}
-              onChange={(e) => handlePreferenceToggle("autoAnalysis", e.target.checked)}
-              className="rounded text-zinc-900 focus:ring-zinc-900 cursor-pointer"
+              onChange={(checked) => void handlePreferenceToggle("autoAnalysis", checked)}
             />
           </div>
 
-          <div className="flex items-center justify-between py-4">
+          <div className="flex items-center justify-between gap-4 py-4">
             <div>
               <h4 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                Weekly Evolutionary Digest
+                {isPt ? "Resumo Evolutivo Semanal" : "Weekly Evolutionary Digest"}
               </h4>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                Receive summaries of code modifications, resolved regressions, and potential savings.
+                {isPt
+                  ? "Receba sínteses das alterações de código, regressões mitigadas e melhorias sugeridas."
+                  : "Receive summaries of code modifications, resolved regressions, and potential savings."}
               </p>
             </div>
-            <input
-              type="checkbox"
+            <Switch
+              id="pref-weekly-summary"
               checked={profile?.preferences?.weeklySummary ?? true}
-              onChange={(e) => handlePreferenceToggle("weeklySummary", e.target.checked)}
-              className="rounded text-zinc-900 focus:ring-zinc-900 cursor-pointer"
+              onChange={(checked) => void handlePreferenceToggle("weeklySummary", checked)}
             />
           </div>
 
-          <div className="flex items-center justify-between pt-4">
+          <div className="flex items-center justify-between gap-4 pt-4">
             <div>
               <h4 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                Experimental Features
+                {isPt ? "Recursos Experimentais" : "Experimental Features"}
               </h4>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                Preview next-generation AST dependency diffing and autonomous hypothesis formulation.
+                {isPt
+                  ? "Visualize comparações avançadas de AST e formulação assistida de hipóteses arquiteturais."
+                  : "Preview next-generation AST dependency diffing and autonomous hypothesis formulation."}
               </p>
             </div>
-            <input
-              type="checkbox"
+            <Switch
+              id="pref-experimental"
               checked={profile?.preferences?.experimentalFeatures ?? false}
-              onChange={(e) => handlePreferenceToggle("experimentalFeatures", e.target.checked)}
-              className="rounded text-zinc-900 focus:ring-zinc-900 cursor-pointer"
+              onChange={(checked) => void handlePreferenceToggle("experimentalFeatures", checked)}
             />
           </div>
         </div>
@@ -458,71 +559,90 @@ export function SettingsPage() {
       {/* Tab: Danger Zone */}
       {activeTab === "danger" && (
         <div className="rounded-2xl border border-rose-200/80 dark:border-rose-950/80 bg-white dark:bg-zinc-900/40 p-6 space-y-6">
-          <div className="flex items-center justify-between pb-4 border-b border-zinc-100 dark:border-zinc-800">
+          <div className="flex items-center justify-between gap-4 pb-4 border-b border-zinc-100 dark:border-zinc-800">
             <div>
               <h4 className="text-xs font-semibold text-rose-700 dark:text-rose-400">
-                Delete Current Project ({currentProject?.name})
+                {currentProject
+                  ? (isPt ? `Excluir Projeto Atual (${currentProject.name})` : `Delete Current Project (${currentProject.name})`)
+                  : (isPt ? "Nenhum Projeto Selecionado" : "No Project Selected")}
               </h4>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                Permanently removes telemetry records, rationale graph, and insights for this project.
+                {isPt
+                  ? "Remove permanentemente os registros de telemetria, grafo racional e insights deste projeto."
+                  : "Permanently removes telemetry records, rationale graph, and insights for this project."}
               </p>
             </div>
             <button
               type="button"
+              disabled={!currentProject}
               onClick={() => setShowDeleteProjectConfirm(true)}
-              className="px-3 py-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 dark:border-rose-900 dark:hover:bg-rose-950/30 text-xs font-medium cursor-pointer"
+              className="px-3 py-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 dark:border-rose-900 dark:hover:bg-rose-950/30 text-xs font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
             >
-              Delete Project
+              {isPt ? "Excluir Projeto" : "Delete Project"}
             </button>
           </div>
 
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-4">
             <div>
               <h4 className="text-xs font-semibold text-rose-700 dark:text-rose-400">
-                Delete User Account & Profile
+                {isPt ? "Excluir Conta e Perfil do Usuário" : "Delete User Account & Profile"}
               </h4>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                Releases username reservation and deletes all profile data from Firestore.
+                {isPt
+                  ? "Limpa as preferências locais do perfil e encerra a sessão atual."
+                  : "Clears local profile preferences and signs out of the current session."}
               </p>
             </div>
             <button
               type="button"
               onClick={() => setShowDeleteAccountConfirm(true)}
-              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium cursor-pointer"
+              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium cursor-pointer shrink-0"
             >
-              Delete Account
+              {isPt ? "Excluir Conta" : "Delete Account"}
             </button>
           </div>
         </div>
       )}
 
       {/* Confirmation Modal: Delete Project */}
-      {showDeleteProjectConfirm && (
+      {showDeleteProjectConfirm && currentProject && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs">
           <div className="w-full max-w-md bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200 dark:border-zinc-800 p-6 space-y-4">
             <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-              Delete project "{currentProject?.name}"?
+              {isPt ? `Excluir o projeto "${currentProject.name}"?` : `Delete project "${currentProject.name}"?`}
             </h3>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              This action cannot be undone. All recorded events and insights for this project will be deleted.
+              {isPt
+                ? "Esta ação não pode ser desfeita. Todos os eventos e insights registrados para este projeto serão removidos."
+                : "This action cannot be undone. All recorded events and insights for this project will be deleted."}
             </p>
             <div className="flex justify-end space-x-2 pt-2">
               <button
                 type="button"
+                disabled={deletingProject}
                 onClick={() => setShowDeleteProjectConfirm(false)}
-                className="px-3 py-2 text-xs text-zinc-600 dark:text-zinc-400"
+                className="px-3 py-2 text-xs text-zinc-600 dark:text-zinc-400 cursor-pointer"
               >
-                Cancel
+                {isPt ? "Cancelar" : "Cancel"}
               </button>
               <button
                 type="button"
+                disabled={deletingProject}
                 onClick={async () => {
-                  await deleteCurrentProject();
-                  setShowDeleteProjectConfirm(false);
+                  setDeletingProject(true);
+                  try {
+                    await deleteCurrentProject();
+                    setShowDeleteProjectConfirm(false);
+                    toast.success(isPt ? "Projeto excluído" : "Project deleted");
+                  } catch (err: any) {
+                    toast.error(isPt ? "Falha ao excluir projeto" : "Failed to delete project", err?.message || String(err));
+                  } finally {
+                    setDeletingProject(false);
+                  }
                 }}
-                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium"
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
               >
-                Confirm Delete
+                {deletingProject ? (isPt ? "Excluindo..." : "Deleting...") : (isPt ? "Confirmar Exclusão" : "Confirm Delete")}
               </button>
             </div>
           </div>
@@ -534,28 +654,39 @@ export function SettingsPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs">
           <div className="w-full max-w-md bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200 dark:border-zinc-800 p-6 space-y-4">
             <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-              Delete account @{profile?.username}?
+              {isPt ? `Excluir conta @${profile?.username || user?.login || "usuário"}?` : `Delete account @${profile?.username || user?.login || "user"}?`}
             </h3>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              This will permanently delete your authentication record, user profile, and releases your username.
+              {isPt
+                ? "Isso encerrará sua sessão autenticada e removerá seus dados locais de perfil."
+                : "This will clear your local authentication session and user profile preferences."}
             </p>
             <div className="flex justify-end space-x-2 pt-2">
               <button
                 type="button"
+                disabled={deletingAccount}
                 onClick={() => setShowDeleteAccountConfirm(false)}
-                className="px-3 py-2 text-xs text-zinc-600 dark:text-zinc-400"
+                className="px-3 py-2 text-xs text-zinc-600 dark:text-zinc-400 cursor-pointer"
               >
-                Cancel
+                {isPt ? "Cancelar" : "Cancel"}
               </button>
               <button
                 type="button"
+                disabled={deletingAccount}
                 onClick={async () => {
-                  await deleteUserAccount();
-                  setShowDeleteAccountConfirm(false);
+                  setDeletingAccount(true);
+                  try {
+                    await deleteUserAccount();
+                    setShowDeleteAccountConfirm(false);
+                  } catch (err: any) {
+                    toast.error(isPt ? "Falha ao excluir conta" : "Failed to delete account", err?.message || String(err));
+                  } finally {
+                    setDeletingAccount(false);
+                  }
                 }}
-                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium"
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
               >
-                Confirm Delete Account
+                {deletingAccount ? (isPt ? "Excluindo..." : "Deleting...") : (isPt ? "Confirmar Exclusão" : "Confirm Delete Account")}
               </button>
             </div>
           </div>

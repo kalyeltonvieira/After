@@ -101,7 +101,10 @@ export interface LinkRepositoryResponse {
  * Fetch the GitHub OAuth Authorization URL from the AFTER backend
  */
 export async function getGitHubAuthUrl(): Promise<OAuthUrlResponse> {
-  const res = await fetch("/api/projects/github-auth-url", { headers: await authenticatedHeaders() });
+  const res = await fetch("/api/projects/github-auth-url", {
+    credentials: "include",
+    headers: await authenticatedHeaders(),
+  });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data.error || `Failed to fetch GitHub auth URL (${res.status})`);
@@ -312,12 +315,14 @@ export async function linkRepositoryToAfter(
  */
 export async function analyzeRepository(
   repository: string,
-  branch?: string
+  branch?: string,
+  projectId?: string
 ): Promise<any> {
   const res = await fetch("/api/projects/analyze-repository", {
     method: "POST",
+    credentials: "include",
     headers: await authenticatedHeaders({}, true),
-    body: JSON.stringify({ repository, branch }),
+    body: JSON.stringify({ repository, branch, ...(projectId ? { projectId } : {}) }),
   });
 
   const data = await res.json();

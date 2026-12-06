@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { useProject } from "../context/ProjectContext";
 import { useLanguage } from "../context/LanguageContext";
+import { authenticatedHeaders } from "../lib/api";
 
 export interface DashboardWidgetProps {
   onNavigate?: (view: string) => void;
@@ -185,24 +186,14 @@ export function Sparkline({
         strokeLinejoin="round"
       />
 
-      {/* Pulsing indicator on recent data point */}
+      {/* Subtle endpoint marker on most recent data point */}
       {lastPoint && (
-        <g>
-          <circle
-            cx={lastPoint.x}
-            cy={lastPoint.y}
-            r="4.5"
-            fill={colorConfig.stroke}
-            opacity="0.35"
-            className="animate-ping"
-          />
-          <circle
-            cx={lastPoint.x}
-            cy={lastPoint.y}
-            r="2.5"
-            fill={colorConfig.stroke}
-          />
-        </g>
+        <circle
+          cx={lastPoint.x}
+          cy={lastPoint.y}
+          r="2.5"
+          fill={colorConfig.stroke}
+        />
       )}
     </svg>
   );
@@ -304,11 +295,8 @@ export function DashboardWidget({ onNavigate, className = "" }: DashboardWidgetP
     if (thisWeek > 0) {
       return Math.min(100, Math.max(5, thisWeek * 8));
     }
-    if (totalCommitsCount > 0) {
-      return 12; // Realistic fallback velocity
-    }
     return 0;
-  }, [contextCommits, memoryCommits, totalCommitsCount]);
+  }, [contextCommits, memoryCommits]);
 
   // 7-day sparkline trend data for Total Commits
   const { commitTrendData, commitTrendPercent, commitTrendLabel } = useMemo(() => {
@@ -326,20 +314,11 @@ export function DashboardWidget({ onNavigate, className = "" }: DashboardWidgetP
       if (!isNaN(t)) timestamps.push(t);
     });
 
-    if (timestamps.length === 0 && totalCommitsCount > 0) {
-      const base = Math.max(1, Math.floor(totalCommitsCount / 7));
+    if (timestamps.length === 0) {
       return {
-        commitTrendData: [
-          Math.max(1, base - 2),
-          Math.max(1, base - 1),
-          base,
-          base + 1,
-          Math.max(1, base),
-          base + 2,
-          Math.max(base + 1, (totalCommitsCount % 7) || base + 2),
-        ],
-        commitTrendPercent: "+14%",
-        commitTrendLabel: language === "pt" ? "Ritmo contínuo" : "Steady cadence",
+        commitTrendData: [0, 0, 0, 0, 0, 0, 0],
+        commitTrendPercent: "0%",
+        commitTrendLabel: language === "pt" ? "Sem timestamps recentes" : "No dated commits",
       };
     }
 
@@ -418,14 +397,14 @@ export function DashboardWidget({ onNavigate, className = "" }: DashboardWidgetP
   }, [events, memoryEntries]);
 
   const totalContributorsCount = useMemo(() => {
-    const baseCount = contributorsList.length > 0 ? contributorsList.length : 1;
+    const baseCount = contributorsList.length;
     if (liveStats.contributorsCount !== undefined && liveStats.contributorsCount > baseCount) {
       return liveStats.contributorsCount;
     }
     return baseCount;
   }, [contributorsList, liveStats.contributorsCount]);
 
-  // Active Contributors percentage-based velocity growth indicator (e.g. +8% this week)
+  // Active Contributors percentage-based velocity growth indicator
   const contributorGrowthPercent = useMemo(() => {
     const now = Date.now();
     const dayMs = 24 * 60 * 60 * 1000;
@@ -451,11 +430,27 @@ export function DashboardWidget({ onNavigate, className = "" }: DashboardWidgetP
     if (thisWeekActors.size > 0) {
       return Math.min(100, Math.max(5, thisWeekActors.size * 10));
     }
-    if (totalContributorsCount > 0) {
-      return 8; // Realistic fallback velocity
-    }
     return 0;
-  }, [events, totalContributorsCount]);
+  }, [events]);
+
+  // 7-day unique contributor trend derived from observed event timestamps
+  const contributorTrendData = useMemo(() => {
+    const dayBuckets = Array.from({ length: 7 }, () => new Set<string>());
+    const now = Date.now();
+    const dayMs = 24 * 60 * 60 * 1000;
+    events.forEach((ev) => {
+      const actor = (ev.actor || "").trim();
+      if (!actor || actor.toLowerCase() === "unknown") return;
+      const t = new Date(ev.timestamp).getTime();
+      if (!isNaN(t)) {
+        const daysAgo = Math.floor((now - t) / dayMs);
+        if (daysAgo >= 0 && daysAgo < 7) {
+          dayBuckets[6 - daysAgo].add(actor);
+        }
+      }
+    });
+    return dayBuckets.map((set) => set.size);
+  }, [events]);
 
   // 3. Open Pull Requests derived from project context
   const contextPullRequests = useMemo(() => {
@@ -531,11 +526,8 @@ export function DashboardWidget({ onNavigate, className = "" }: DashboardWidgetP
     if (thisWeek > 0) {
       return Math.min(50, Math.max(5, thisWeek * 5));
     }
-    if (openPullRequestsCount > 0) {
-      return 5;
-    }
     return 0;
-  }, [contextPullRequests, openPullRequestsCount]);
+  }, [contextPullRequests]);
 
   // 7-day sparkline trend data for Open Pull Requests
   const { prTrendData, prTrendLabel, prTrendDirection } = useMemo(() => {
@@ -550,16 +542,11 @@ export function DashboardWidget({ onNavigate, className = "" }: DashboardWidgetP
     });
 
     if (timestamps.length === 0) {
-      if (openPullRequestsCount > 0) {
-        return {
-          prTrendData: [0, 0, 1, 1, openPullRequestsCount, openPullRequestsCount, openPullRequestsCount],
-          prTrendLabel: language === "pt" ? "Fila ativa" : "Active queue",
-          prTrendDirection: "neutral" as const,
-        };
-      }
       return {
         prTrendData: [0, 0, 0, 0, 0, 0, 0],
-        prTrendLabel: language === "pt" ? "Fila limpa" : "Queue clear",
+        prTrendLabel: openPullRequestsCount > 0
+          ? (language === "pt" ? "Fila ativa" : "Active queue")
+          : (language === "pt" ? "Fila limpa" : "Queue clear"),
         prTrendDirection: "neutral" as const,
       };
     }
@@ -637,9 +624,6 @@ export function DashboardWidget({ onNavigate, className = "" }: DashboardWidgetP
       percent = Math.round(((thisWeekEvents - lastWeekEvents) / lastWeekEvents) * 100);
     } else if (thisWeekEvents > 0) {
       percent = Math.min(100, Math.max(5, thisWeekEvents * 8));
-    } else if (totalCount > 0) {
-      const avg = Math.round((commitGrowthPercent + contributorGrowthPercent + prGrowthPercent) / 3);
-      percent = avg !== 0 ? avg : 8;
     }
 
     let direction: "increase" | "decrease" | "stable" = "stable";
@@ -669,6 +653,7 @@ export function DashboardWidget({ onNavigate, className = "" }: DashboardWidgetP
   // Query repository live endpoints if connected to GitHub
   useEffect(() => {
     if (!currentProject?.id || !currentProject.githubConnected) {
+      setLiveStats({});
       return;
     }
 
@@ -677,38 +662,50 @@ export function DashboardWidget({ onNavigate, className = "" }: DashboardWidgetP
     async function loadLiveTelemetry() {
       try {
         const projectId = encodeURIComponent(currentProject!.id);
+        const headers = await authenticatedHeaders({}, true);
+
+        const fetchJsonSafe = async (url: string): Promise<Record<string, any> | any[] | null> => {
+          const r = await fetch(url, { credentials: "include", headers });
+          return r.ok ? ((await r.json()) as Record<string, any> | any[]) : null;
+        };
 
         const [pullsRes, commitsRes, contribsRes] = await Promise.allSettled([
-          fetch(`/api/repository/pulls?projectId=${projectId}&state=open&per_page=20`).then((r) =>
-            r.ok ? r.json() : []
-          ),
-          fetch(`/api/repository/commits?projectId=${projectId}&per_page=10`).then((r) =>
-            r.ok ? r.json() : []
-          ),
-          fetch(`/api/repository/contributors?projectId=${projectId}&per_page=30`).then((r) =>
-            r.ok ? r.json() : []
-          ),
+          fetchJsonSafe(`/api/repository/pulls?projectId=${projectId}&state=open&per_page=20`),
+          fetchJsonSafe(`/api/repository/commits?projectId=${projectId}&per_page=10`),
+          fetchJsonSafe(`/api/repository/contributors?projectId=${projectId}&per_page=30`),
         ]);
 
         if (!isMounted) return;
 
         const update: typeof liveStats = {};
 
-        if (pullsRes.status === "fulfilled" && Array.isArray(pullsRes.value)) {
-          update.openPullsCount = pullsRes.value.length;
-          if (pullsRes.value[0]) {
+        const pullsVal = pullsRes.status === "fulfilled" ? pullsRes.value : null;
+        const pullsList = Array.isArray(pullsVal)
+          ? pullsVal
+          : pullsVal && Array.isArray(pullsVal.pulls)
+          ? pullsVal.pulls
+          : null;
+        if (pullsList) {
+          update.openPullsCount = pullsList.length;
+          if (pullsList[0]) {
             update.latestPr = {
-              number: pullsRes.value[0].number,
-              title: pullsRes.value[0].title,
-              author: pullsRes.value[0].user?.login || "Contributor",
+              number: pullsList[0].number,
+              title: pullsList[0].title,
+              author: pullsList[0].user?.login || "Contributor",
             };
           }
         }
 
-        if (commitsRes.status === "fulfilled" && Array.isArray(commitsRes.value)) {
-          update.commitsCount = commitsRes.value.length;
-          if (commitsRes.value[0]) {
-            const c = commitsRes.value[0];
+        const commitsVal = commitsRes.status === "fulfilled" ? commitsRes.value : null;
+        const commitsList = Array.isArray(commitsVal)
+          ? commitsVal
+          : commitsVal && Array.isArray(commitsVal.commits)
+          ? commitsVal.commits
+          : null;
+        if (commitsList) {
+          update.commitsCount = commitsList.length;
+          if (commitsList[0]) {
+            const c = commitsList[0];
             update.latestCommit = {
               sha: c.sha ? c.sha.slice(0, 7) : "HEAD",
               message: c.commit?.message?.split("\n")[0] || "Latest commit",
@@ -718,11 +715,17 @@ export function DashboardWidget({ onNavigate, className = "" }: DashboardWidgetP
           }
         }
 
-        if (contribsRes.status === "fulfilled" && Array.isArray(contribsRes.value)) {
-          update.contributorsCount = contribsRes.value.length;
+        const contribsVal = contribsRes.status === "fulfilled" ? contribsRes.value : null;
+        const contribsList = Array.isArray(contribsVal)
+          ? contribsVal
+          : contribsVal && Array.isArray(contribsVal.contributors)
+          ? contribsVal.contributors
+          : null;
+        if (contribsList) {
+          update.contributorsCount = contribsList.length;
         }
 
-        setLiveStats((prev) => ({ ...prev, ...update }));
+        setLiveStats(update);
       } catch {
         // Fallback gracefully on local context state
       }
@@ -785,14 +788,13 @@ export function DashboardWidget({ onNavigate, className = "" }: DashboardWidgetP
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-zinc-200/60 dark:border-zinc-800/60">
         <div className="space-y-1">
           <div className="flex items-center space-x-2.5">
-            <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
             <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-50 tracking-tight">
               {t("widget_repo_metrics_title")}
             </h2>
             {currentProject?.webhookConfigured && (
-              <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400 border border-emerald-200/60 dark:border-emerald-800/40">
-                <Radio className="w-3 h-3 animate-ping mr-0.5 text-emerald-500" />
-                <span>Live Webhook</span>
+              <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400 border border-emerald-200/60 dark:border-emerald-800/40">
+                <Radio className="w-3 h-3 text-emerald-500" />
+                <span>{language === "pt" ? "Webhook Ativo" : "Live Webhook"}</span>
               </span>
             )}
           </div>
@@ -845,7 +847,7 @@ export function DashboardWidget({ onNavigate, className = "" }: DashboardWidgetP
           <div className="flex items-end justify-between gap-3">
             <div>
               <div className="flex items-center space-x-2 flex-wrap gap-y-1">
-                <span className="text-3xl font-bold tracking-tight text-zinc-950 dark:text-zinc-50">
+                <span className="text-3xl font-bold font-mono tabular-nums tracking-tight text-zinc-950 dark:text-zinc-50">
                   {totalCommitsCount}
                 </span>
                 <GrowthBadge
@@ -916,7 +918,7 @@ export function DashboardWidget({ onNavigate, className = "" }: DashboardWidgetP
           <div className="flex items-end justify-between gap-3">
             <div>
               <div className="flex items-center space-x-2 flex-wrap gap-y-1">
-                <span className="text-3xl font-bold tracking-tight text-zinc-950 dark:text-zinc-50">
+                <span className="text-3xl font-bold font-mono tabular-nums tracking-tight text-zinc-950 dark:text-zinc-50">
                   {totalContributorsCount}
                 </span>
                 <GrowthBadge
@@ -924,9 +926,9 @@ export function DashboardWidget({ onNavigate, className = "" }: DashboardWidgetP
                   period={language === "pt" ? "esta semana" : "this week"}
                 />
               </div>
-              <div className="flex items-center space-x-1.5 text-[11px] text-zinc-500 dark:text-zinc-400 font-mono mt-1">
+              <div className="flex items-center space-x-1.5 text-[11px] text-zinc-500 dark:text-zinc-400 font-mono mt-1 tabular-nums">
                 <span>{language === "pt" ? "autores" : "collaborators"}</span>
-                <span>•</span>
+                <span>·</span>
                 <span className="text-sky-600 dark:text-sky-400 font-medium">
                   {contributorsList.length} {language === "pt" ? "ativos" : "active"}
                 </span>
@@ -935,19 +937,7 @@ export function DashboardWidget({ onNavigate, className = "" }: DashboardWidgetP
 
             <div className="shrink-0 pb-1">
               <Sparkline
-                data={
-                  contributorsList.length > 0
-                    ? [
-                        Math.max(1, Math.floor(contributorsList.length / 2)),
-                        Math.max(1, Math.floor(contributorsList.length / 2)),
-                        Math.max(1, Math.floor(contributorsList.length * 0.7)),
-                        Math.max(1, Math.floor(contributorsList.length * 0.8)),
-                        contributorsList.length,
-                        contributorsList.length,
-                        contributorsList.length,
-                      ]
-                    : [1, 1, 1, 1, 1, 1, 1]
-                }
+                data={contributorTrendData}
                 color="sky"
                 width={96}
                 height={32}
@@ -1008,7 +998,7 @@ export function DashboardWidget({ onNavigate, className = "" }: DashboardWidgetP
           <div className="flex items-end justify-between gap-3">
             <div>
               <div className="flex items-center space-x-2 flex-wrap gap-y-1">
-                <span className="text-3xl font-bold tracking-tight text-zinc-950 dark:text-zinc-50">
+                <span className="text-3xl font-bold font-mono tabular-nums tracking-tight text-zinc-950 dark:text-zinc-50">
                   {openPullRequestsCount}
                 </span>
                 <GrowthBadge
@@ -1128,15 +1118,6 @@ export function DashboardWidget({ onNavigate, className = "" }: DashboardWidgetP
 
           <div className="flex items-center space-x-1.5 text-xs">
             <span
-              className={`w-2 h-2 rounded-full ${
-                activityTrendDirection === "increase"
-                  ? "bg-emerald-500 animate-pulse"
-                  : activityTrendDirection === "decrease"
-                  ? "bg-rose-500"
-                  : "bg-zinc-400"
-              }`}
-            />
-            <span
               className={`font-semibold text-xs ${
                 activityTrendDirection === "increase"
                   ? "text-emerald-700 dark:text-emerald-400"
@@ -1156,19 +1137,19 @@ export function DashboardWidget({ onNavigate, className = "" }: DashboardWidgetP
       </div>
 
       {/* Subtle context telemetry banner */}
-      <div className="flex flex-wrap items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400 pt-2 border-t border-zinc-100 dark:border-zinc-800/50 gap-2">
+      <div className="flex flex-wrap items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400 pt-2 border-t border-zinc-100 dark:border-zinc-800/50 gap-2 font-mono tabular-nums">
         <div className="flex items-center space-x-3">
           <span>
             <strong>{events.length}</strong> {language === "pt" ? "eventos no ledger" : "ledger events"}
           </span>
-          <span>•</span>
+          <span>·</span>
           <span>
             <strong>{graphNodes.length}</strong> {language === "pt" ? "nós mapeados" : "topology nodes"}
           </span>
           {currentProject?.stars !== undefined && currentProject.stars > 0 && (
             <>
-              <span>•</span>
-              <span>⭐ <strong>{currentProject.stars}</strong> stars</span>
+              <span>·</span>
+              <span>★ <strong>{currentProject.stars}</strong> stars</span>
             </>
           )}
         </div>

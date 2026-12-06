@@ -75,7 +75,7 @@ export function ScanRationaleButton({
         className={`relative inline-flex items-center space-x-2 px-3.5 py-2 rounded-xl text-xs font-medium transition-all duration-200 cursor-pointer disabled:cursor-wait select-none ${
           variant === "primary"
             ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 hover:opacity-95 shadow-xs"
-            : "border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-850 text-zinc-800 dark:text-zinc-200 shadow-2xs"
+            : "border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200 shadow-2xs"
         } ${className}`}
       >
         <AnimatePresence mode="wait">
@@ -128,7 +128,7 @@ export function ScanRationaleButton({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -4, scale: 0.97 }}
             transition={{ duration: 0.18 }}
-            className="flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-zinc-100/90 dark:bg-zinc-850/90 border border-zinc-200/60 dark:border-zinc-750 text-[10px] font-mono text-zinc-500 dark:text-zinc-400"
+            className="flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-zinc-100/90 dark:bg-zinc-900/90 border border-zinc-200/60 dark:border-zinc-700 text-[10px] font-mono text-zinc-500 dark:text-zinc-400"
           >
             {STAGES.map((s, idx) => {
               const isDone = currentStageIndex > idx;
@@ -151,7 +151,7 @@ export function ScanRationaleButton({
                       <span
                         className={`w-1.5 h-1.5 rounded-full ${
                           isCurrent
-                            ? "bg-zinc-900 dark:bg-zinc-100 animate-ping"
+                            ? "bg-zinc-900 dark:bg-zinc-100"
                             : "bg-zinc-300 dark:bg-zinc-700"
                         }`}
                       />

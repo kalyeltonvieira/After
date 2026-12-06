@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type { Request, Response } from "express";
-import { getAdminFirestore } from "../auth.js";
+import { findProjectsByRepository, saveProjectDoc } from "../localStore.js";
 import { enqueueIncrementalAnalysis } from "../services/incrementalAnalysis.js";
 import { claimWebhookDelivery } from "../services/webhookDedupe.js";
 import {
@@ -145,9 +145,9 @@ export async function githubWebhookHandler(req: WebhookRequest, res: Response) {
   const eventPayload = buildEventPayload(eventName, payload, deliveryId);
   if (!eventPayload) return res.status(202).json({ received: true, ignored: true });
 
-  let projectSnap;
+  let matchingProjects: Array<Record<string, any>>;
   try {
-    projectSnap = await getAdminFirestore().collection("projects").where("repository", "==", repository).get();
+    matchingProjects = await findProjectsByRepository(repository);
   } catch (error: any) {
     console.warn("Could not resolve projects for GitHub webhook:", error?.message || error);
     return res.status(503).json({ error: "Observation storage is temporarily unavailable." });
@@ -155,11 +155,10 @@ export async function githubWebhookHandler(req: WebhookRequest, res: Response) {
 
   let projectsUpdated = 0;
 
-  for (const projectDoc of projectSnap.docs) {
-    const project = projectDoc.data();
-    const projectId = projectDoc.id;
+  for (const project of matchingProjects) {
+    const projectId = String(project.id || "");
     const ownerId = project.ownerId;
-    if (typeof ownerId !== "string") continue;
+    if (!projectId || typeof ownerId !== "string") continue;
 
     let claimed = false;
     try {
@@ -293,7 +292,7 @@ export async function githubWebhookHandler(req: WebhookRequest, res: Response) {
     }
 
     try {
-      await projectDoc.ref.set(update, { merge: true });
+      await saveProjectDoc(projectId, update, { merge: true });
       projectsUpdated += 1;
     } catch (error: any) {
       console.warn(`Could not persist webhook event for ${projectId}:`, error?.message || error);

@@ -27,7 +27,7 @@ export function CopyButton({ text, label, className = "" }: CopyButtonProps) {
       type="button"
       whileTap={{ scale: 0.94 }}
       onClick={handleCopy}
-      className={`inline-flex items-center space-x-1.5 px-2 py-1 rounded-lg text-xs font-mono transition-colors cursor-pointer border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-850 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-300 ${className}`}
+      className={`inline-flex items-center space-x-1.5 px-2 py-1 rounded-lg text-xs font-mono transition-colors cursor-pointer border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-300 ${className}`}
       title={copied ? "Copied!" : "Copy to clipboard"}
     >
       <AnimatePresence mode="wait" initial={false}>

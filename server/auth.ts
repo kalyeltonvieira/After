@@ -1,56 +1,8 @@
 import type { NextFunction, Request, Response } from "express";
-import { getApps, initializeApp, applicationDefault } from "firebase-admin/app";
-import { getFirestore } from "firebase-admin/firestore";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-
-function resolveFirebaseProjectId(): string | undefined {
-  if (process.env.FIREBASE_PROJECT_ID?.trim()) return process.env.FIREBASE_PROJECT_ID.trim();
-  try {
-    const currentDir = path.dirname(fileURLToPath(import.meta.url));
-    const configPath = path.resolve(currentDir, "../firebase-applet-config.json");
-    const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
-    if (typeof config.projectId === "string" && config.projectId.trim()) return config.projectId.trim();
-  } catch {
-    // Continue to deployment-provided identifiers.
-  }
-  return process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || undefined;
-}
-
-function resolveFirestoreDatabaseId(): string {
-  if (process.env.FIRESTORE_DATABASE_ID?.trim()) return process.env.FIRESTORE_DATABASE_ID.trim();
-  try {
-    const currentDir = path.dirname(fileURLToPath(import.meta.url));
-    const configPath = path.resolve(currentDir, "../firebase-applet-config.json");
-    const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
-    if (typeof config.firestoreDatabaseId === "string" && config.firestoreDatabaseId.trim()) return config.firestoreDatabaseId.trim();
-  } catch {
-    // Use the default database when no named database is configured.
-  }
-  return "(default)";
-}
-
-export const firebaseProjectId = resolveFirebaseProjectId();
-export const firestoreDatabaseId = resolveFirestoreDatabaseId();
-
-const adminApp = getApps().length
-  ? getApps()[0]
-  : initializeApp(firebaseProjectId
-      ? { credential: applicationDefault(), projectId: firebaseProjectId }
-      : { credential: applicationDefault() });
-
-export { adminApp };
-
-export function getAdminFirestore() {
-  return getFirestore(adminApp, firestoreDatabaseId);
-}
-
 import { getSession, readEncryptedGitHubTokenCookie } from "./githubSession.js";
 
 export interface AuthenticatedRequest extends Request {
   user?: { uid: string; login?: string; email?: string; [key: string]: unknown };
-  firebaseToken?: string;
   githubToken?: string;
 }
 
@@ -59,7 +11,16 @@ function setGitHubIdentity(req: AuthenticatedRequest, uid: string, token: string
   req.githubToken = token;
 }
 
+const verifiedTokenCache = new Map<string, { login: string; expiresAt: number }>();
+const VERIFIED_TOKEN_CACHE_TTL_MS = 60_000;
+
 async function verifyGitHubToken(token: string): Promise<{ login: string } | null> {
+  const cached = verifiedTokenCache.get(token);
+  if (cached && cached.expiresAt > Date.now()) {
+    return { login: cached.login };
+  }
+  verifiedTokenCache.delete(token);
+
   try {
     const response = await fetch("https://api.github.com/user", {
       headers: {
@@ -72,7 +33,14 @@ async function verifyGitHubToken(token: string): Promise<{ login: string } | nul
     });
     if (!response.ok) return null;
     const user = await response.json() as { login?: unknown };
-    return typeof user.login === "string" && user.login ? { login: user.login } : null;
+    if (typeof user.login === "string" && user.login) {
+      verifiedTokenCache.set(token, {
+        login: user.login,
+        expiresAt: Date.now() + VERIFIED_TOKEN_CACHE_TTL_MS,
+      });
+      return { login: user.login };
+    }
+    return null;
   } catch {
     return null;
   }

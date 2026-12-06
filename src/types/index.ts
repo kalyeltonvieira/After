@@ -62,6 +62,11 @@ export interface Project {
   defaultBranch?: string;
   stars?: number;
   openIssues?: number;
+  linesOfCode?: number;
+  languages?: Record<string, number>;
+  totalCommits?: number;
+  activeContributors?: number;
+  fileCount?: number;
   telemetryConnected?: boolean;
   telemetryProvider?: string;
   graphNodes?: GraphNode[];

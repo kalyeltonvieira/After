@@ -186,20 +186,20 @@ export function ArchitectureComparePage() {
   const selectedFileItem = comparison?.files.find((f) => f.path === selectedNodePath) || filteredFiles[0] || null;
 
   const selectClass =
-    "w-full rounded-xl border border-zinc-250 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3 py-2.5 text-xs text-zinc-800 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10 font-mono";
+    "w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3 py-2.5 text-xs text-zinc-800 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10 font-mono";
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 p-6 sm:p-8">
       {/* Header */}
       <header className="border-b border-zinc-200/80 pb-5 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <div className="mb-1 flex items-center gap-2 text-[10px] font-mono uppercase tracking-widest text-zinc-400">
+          <div className="mb-1.5 flex items-center gap-2 text-xs font-mono text-zinc-500 dark:text-zinc-400">
             <GitCompare className="h-3.5 w-3.5 text-sky-500" /> AFTER / ARCHITECTURE DIFFERENTIAL
           </div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
+          <h1 className="text-2xl sm:text-3xl font-semibold tracking-[-0.03em] text-zinc-950 dark:text-zinc-50">
             {isPt ? "Comparador de Arquitetura" : "Architecture Comparator"}
           </h1>
-          <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+          <p className="mt-1.5 text-sm text-zinc-500 dark:text-zinc-400">
             {currentProject?.repository || (isPt ? "Selecione um projeto para comparar branches." : "Select a project to compare branches.")}
           </p>
         </div>
@@ -213,7 +213,7 @@ export function ArchitectureComparePage() {
         <>
           {/* Branch & Tag Selector Panel */}
           <section className="grid grid-cols-1 items-end gap-3 rounded-2xl border border-zinc-200/80 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900/40 shadow-xs sm:grid-cols-[1fr_auto_1fr_auto]">
-            <label className="space-y-1.5 text-[10px] font-medium uppercase tracking-wide text-zinc-500">
+            <label className="space-y-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400">
               {isPt ? "Branch / Tag Base (Origem)" : "Base Branch / Tag (Origin)"}
               <select value={base} onChange={(e) => setBase(e.target.value)} className={selectClass} disabled={loadingBranches || comparing}>
                 {refs.map((item) => (
@@ -251,18 +251,21 @@ export function ArchitectureComparePage() {
           </section>
 
           {loadingBranches && (
-            <p className="text-xs text-zinc-500 font-mono animate-pulse">{isPt ? "Carregando branches e tags..." : "Loading branches and tags..."}</p>
+            <p className="text-xs text-zinc-500 font-mono flex items-center gap-2">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <span>{isPt ? "Carregando branches e tags..." : "Loading branches and tags..."}</span>
+            </p>
           )}
 
           {comparing && (
             <section aria-label={isPt ? "Comparando arquitetura" : "Comparing architecture"} className="space-y-4 rounded-2xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-900/40">
-              <div className="h-4 w-48 bg-zinc-200 dark:bg-zinc-800 rounded animate-pulse" />
+              <div className="h-4 w-48 after-skeleton rounded" />
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 {[1, 2, 3, 4].map((item) => (
-                  <div key={item} className="h-20 bg-zinc-100 dark:bg-zinc-800/60 rounded-xl animate-pulse" />
+                  <div key={item} className="h-20 after-skeleton rounded-xl" />
                 ))}
               </div>
-              <div className="h-48 bg-zinc-100 dark:bg-zinc-800/40 rounded-xl animate-pulse" />
+              <div className="h-48 after-skeleton rounded-xl" />
             </section>
           )}
 
@@ -359,7 +362,7 @@ export function ArchitectureComparePage() {
                       value={searchFilter}
                       onChange={(e) => setSearchFilter(e.target.value)}
                       placeholder={isPt ? "Filtrar por nome de arquivo..." : "Filter by filename..."}
-                      className="w-full pl-9 pr-3 py-1.5 rounded-xl border border-zinc-250 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-900/10"
+                      className="w-full pl-9 pr-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-900/10"
                     />
                   </div>
 
@@ -369,11 +372,17 @@ export function ArchitectureComparePage() {
                         key={st}
                         type="button"
                         onClick={() => setStatusFilter(st)}
-                        className={`px-2 py-1 rounded-md transition-colors cursor-pointer font-mono uppercase text-[9px] ${
+                        className={`px-2 py-1 rounded-md transition-colors cursor-pointer font-mono uppercase text-[9px] whitespace-nowrap shrink-0 ${
                           statusFilter === st ? "bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 font-bold" : "text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
                         }`}
                       >
-                        {st}
+                        {st === "all"
+                          ? isPt ? "Todos" : "All"
+                          : st === "added"
+                          ? isPt ? "Adicionados" : "Added"
+                          : st === "removed"
+                          ? isPt ? "Removidos" : "Removed"
+                          : isPt ? "Modificados" : "Modified"}
                       </button>
                     ))}
                   </div>
@@ -390,9 +399,9 @@ export function ArchitectureComparePage() {
                         <span className="text-xs font-semibold text-zinc-100">{isPt ? "Grafo de Alterações Arquiteturais" : "Architecture Change Graph"}</span>
                       </div>
                       <div className="flex items-center gap-3 text-[10px] font-mono">
-                        <span className="flex items-center gap-1 text-emerald-400"><span className="w-2 h-2 rounded-full bg-emerald-500" /> + Adicionado</span>
-                        <span className="flex items-center gap-1 text-amber-400"><span className="w-2 h-2 rounded-full bg-amber-500" /> ~ Modificado</span>
-                        <span className="flex items-center gap-1 text-rose-400"><span className="w-2 h-2 rounded-full bg-rose-500" /> - Removido</span>
+                        <span className="flex items-center gap-1 text-emerald-400"><span className="w-2 h-2 rounded-full bg-emerald-500" /> {isPt ? "+ Adicionado" : "+ Added"}</span>
+                        <span className="flex items-center gap-1 text-amber-400"><span className="w-2 h-2 rounded-full bg-amber-500" /> {isPt ? "~ Modificado" : "~ Modified"}</span>
+                        <span className="flex items-center gap-1 text-rose-400"><span className="w-2 h-2 rounded-full bg-rose-500" /> {isPt ? "- Removido" : "- Removed"}</span>
                       </div>
                     </div>
 
@@ -552,7 +561,7 @@ export function ArchitectureComparePage() {
                         </div>
 
                         {(file.symbols.added.length + file.symbols.removed.length + file.symbols.modified.length + file.dependencies.added.length + file.dependencies.removed.length > 0) && (
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-3 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-150 dark:border-zinc-800/80 font-mono text-[11px]">
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-3 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800/80 font-mono text-[11px]">
                             <div className="space-y-1">
                               {file.symbols.modified.map((s, idx) => (
                                 <div key={idx} className="text-amber-600 dark:text-amber-400">~ {s.before?.name} → {s.after?.name}</div>

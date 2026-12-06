@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { useProject } from "../context/ProjectContext";
 import { useLanguage } from "../context/LanguageContext";
+import { useToast } from "../context/ToastContext";
 import { authenticatedHeaders } from "../lib/api";
 import type { WatchTargetType } from "../types";
 
@@ -44,6 +45,8 @@ const icons: Record<WatchTargetType, React.ComponentType<{ className?: string }>
 export function WatchPage() {
   const { currentProject } = useProject();
   const { language } = useLanguage();
+  const { toast } = useToast();
+  const isPt = language === "pt";
 
   const [watchTargets, setWatchTargets] = useState<any[]>([]);
   const [branches, setBranches] = useState<any[]>([]);
@@ -62,6 +65,7 @@ export function WatchPage() {
   const request = async (path: string, init?: RequestInit) => {
     const res = await fetch(path, {
       ...init,
+      credentials: "include",
       headers: {
         ...(await authenticatedHeaders({}, true)),
         ...(init?.headers || {}),
@@ -91,7 +95,7 @@ export function WatchPage() {
           : []
       );
     } catch (err: any) {
-      setError(err?.message || (language === "pt" ? "Não foi possível carregar a observação." : "Could not load observation state."));
+      setError(err?.message || (isPt ? "Não foi possível carregar a observação." : "Could not load observation state."));
     } finally {
       setLoading(false);
     }
@@ -146,8 +150,11 @@ export function WatchPage() {
         body: JSON.stringify({ projectId, type, target }),
       });
       setWatchTargets(Array.isArray(body.watchTargets) ? body.watchTargets : []);
+      toast.success(isPt ? "Alvo adicionado à observação" : "Watch target added", target);
     } catch (err: any) {
-      setError(err?.message || (language === "pt" ? "Não foi possível salvar a observação." : "Could not save watch target."));
+      const msg = err?.message || (isPt ? "Não foi possível salvar a observação." : "Could not save watch target.");
+      setError(msg);
+      toast.error(isPt ? "Erro ao observar alvo" : "Failed to watch target", msg);
     } finally {
       setSaving(false);
     }
@@ -161,8 +168,11 @@ export function WatchPage() {
         method: "DELETE",
       });
       setWatchTargets(Array.isArray(body.watchTargets) ? body.watchTargets : []);
+      toast.success(isPt ? "Observador removido" : "Watch target removed");
     } catch (err: any) {
-      setError(err?.message || (language === "pt" ? "Não foi possível remover a observação." : "Could not remove watch target."));
+      const msg = err?.message || (isPt ? "Não foi possível remover a observação." : "Could not remove watch target.");
+      setError(msg);
+      toast.error(isPt ? "Erro ao remover observador" : "Failed to remove watch", msg);
     } finally {
       setSaving(false);
     }
@@ -178,8 +188,11 @@ export function WatchPage() {
         body: JSON.stringify({ projectId }),
       });
       setWebhookConfigured(Boolean(body.webhookConfigured));
+      toast.success(isPt ? "Webhook configurado" : "Webhook configured");
     } catch (err: any) {
-      setError(err?.message || (language === "pt" ? "Não foi possível configurar o webhook." : "Could not configure the webhook."));
+      const msg = err?.message || (isPt ? "Não foi possível configurar o webhook." : "Could not configure the webhook.");
+      setError(msg);
+      toast.error(isPt ? "Falha no webhook" : "Webhook setup failed", msg);
     } finally {
       setWebhookLoading(false);
     }
@@ -189,7 +202,7 @@ export function WatchPage() {
     return (
       <div className="p-8 max-w-4xl mx-auto">
         <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-8 text-center text-xs text-zinc-500">
-          {language === "pt" ? "Conecte um repositório para ativar a observação." : "Connect a repository to activate observation."}
+          {isPt ? "Conecte um repositório para ativar a observação." : "Connect a repository to activate observation."}
         </div>
       </div>
     );
@@ -198,25 +211,25 @@ export function WatchPage() {
   return (
     <div className="p-6 sm:p-8 max-w-5xl mx-auto space-y-6">
       {/* Header with Live Signal */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-zinc-200/80 pb-4 dark:border-zinc-800">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-zinc-200/80 pb-5 dark:border-zinc-800">
         <div>
-          <div className="flex items-center gap-2 text-[11px] uppercase tracking-wider text-zinc-400 font-mono">
-            <Radio className="w-3.5 h-3.5 text-emerald-500 animate-pulse" />
-            <span>AFTER / WATCH &amp; CONTINUOUS OBSERVATION</span>
+          <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400 font-mono mb-1.5">
+            <Radio className="w-3.5 h-3.5 text-emerald-500" />
+            <span>{isPt ? "AFTER · OBSERVAÇÃO CONTÍNUA" : "AFTER · CONTINUOUS OBSERVATION"}</span>
           </div>
-          <h1 className="text-2xl font-semibold tracking-tight mt-1">
-            {language === "pt" ? "Observação Contínua" : "Continuous Observation"}
+          <h1 className="text-2xl sm:text-3xl font-semibold tracking-[-0.03em] text-zinc-950 dark:text-zinc-50">
+            {isPt ? "Observação Contínua" : "Continuous Observation"}
           </h1>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1 max-w-2xl">
-            {language === "pt"
+          <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1.5 max-w-2xl">
+            {isPt
               ? "Monitore em tempo real repositórios, branches, arquivos e entidades do grafo sem depender de polling estático."
               : "Monitor real-time repositories, branches, files, and graph entities without static polling."}
           </p>
         </div>
 
-        <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300 text-xs font-mono font-medium self-start sm:self-auto shrink-0">
-          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping shrink-0" />
-          <span>{language === "pt" ? "Observador Ativo" : "Active Observer"}</span>
+        <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300 text-xs font-mono font-medium self-start sm:self-auto shrink-0 whitespace-nowrap">
+          <Eye className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <span>{isPt ? "Observador Ativo" : "Active Observer"}</span>
         </div>
       </div>
 
@@ -232,13 +245,13 @@ export function WatchPage() {
             <div>
               <div className="text-sm font-semibold">
                 {webhookConfigured
-                  ? (language === "pt" ? "Webhook do GitHub Conectado & Ativo" : "GitHub Webhook Connected & Active")
-                  : (language === "pt" ? "Webhook do GitHub Pendente" : "GitHub Webhook Pending")}
+                  ? (isPt ? "Webhook do GitHub Conectado & Ativo" : "GitHub Webhook Connected & Active")
+                  : (isPt ? "Webhook do GitHub Pendente" : "GitHub Webhook Pending")}
               </div>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
                 {webhookConfigured
-                  ? (language === "pt" ? "Eventos de Push, PRs, Issues e Releases alimentam a observação contínua." : "Push, PR, Issue, and Release events feed continuous observation.")
-                  : (language === "pt" ? "Requer GITHUB_WEBHOOK_SECRET e permissão administrativa no repositório." : "Requires GITHUB_WEBHOOK_SECRET and repository admin permissions.")}
+                  ? (isPt ? "Eventos de Push, PRs, Issues e Releases alimentam a observação contínua." : "Push, PR, Issue, and Release events feed continuous observation.")
+                  : (isPt ? "Requer GITHUB_WEBHOOK_SECRET e permissão administrativa no repositório." : "Requires GITHUB_WEBHOOK_SECRET and repository admin permissions.")}
               </p>
             </div>
           </div>
@@ -247,10 +260,10 @@ export function WatchPage() {
               type="button"
               onClick={() => void configureWebhook()}
               disabled={webhookLoading}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 text-xs font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer shadow-xs shrink-0"
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 text-xs font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
             >
               <Webhook className={`w-3.5 h-3.5 ${webhookLoading ? "animate-spin" : ""}`} />
-              <span>{webhookLoading ? (language === "pt" ? "Configurando..." : "Configuring...") : (language === "pt" ? "Configurar Webhook" : "Configure Webhook")}</span>
+              <span>{webhookLoading ? (isPt ? "Configurando..." : "Configuring...") : (isPt ? "Configurar Webhook" : "Configure Webhook")}</span>
             </button>
           )}
         </div>
@@ -261,14 +274,16 @@ export function WatchPage() {
         {/* Left Column: Target Creator */}
         <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-5 space-y-4 bg-white dark:bg-zinc-900/30 shadow-xs">
           <div>
-            <div className="text-sm font-semibold">{language === "pt" ? "Adicionar Novo Alvo" : "Add Watch Target"}</div>
-            <p className="text-[11px] text-zinc-400 mt-1">
-              {language === "pt" ? "Selecione uma entidade mapeada do repositório para vigilância especial." : "Select a mapped repository entity for focused observation."}
+            <div className="text-sm font-semibold">{isPt ? "Adicionar Novo Alvo" : "Add Watch Target"}</div>
+            <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
+              {isPt ? "Selecione uma entidade mapeada do repositório para vigilância especial." : "Select a mapped repository entity for focused observation."}
             </p>
           </div>
 
           <label className="block">
-            <span className="text-[10px] uppercase tracking-wider text-zinc-400 font-semibold font-mono">Type</span>
+            <span className="text-[10px] uppercase tracking-wider text-zinc-400 font-semibold font-mono">
+              {isPt ? "Tipo" : "Type"}
+            </span>
             <select
               value={type}
               onChange={(e) => setType(e.target.value as WatchTargetType)}
@@ -276,14 +291,16 @@ export function WatchPage() {
             >
               {Object.keys(labels).map((key) => (
                 <option key={key} value={key}>
-                  {language === "pt" ? labels[key as WatchTargetType].pt : labels[key as WatchTargetType].en}
+                  {isPt ? labels[key as WatchTargetType].pt : labels[key as WatchTargetType].en}
                 </option>
               ))}
             </select>
           </label>
 
           <label className="block">
-            <span className="text-[10px] uppercase tracking-wider text-zinc-400 font-semibold font-mono">Target</span>
+            <span className="text-[10px] uppercase tracking-wider text-zinc-400 font-semibold font-mono">
+              {isPt ? "Alvo" : "Target"}
+            </span>
             {targetOptions.length ? (
               <select
                 value={target}
@@ -298,7 +315,7 @@ export function WatchPage() {
               </select>
             ) : (
               <div className="mt-1.5 rounded-xl border border-dashed border-zinc-200 dark:border-zinc-800 px-3 py-3 text-xs text-zinc-400">
-                {language === "pt" ? "Nenhum alvo disponível para este tipo." : "No target available for this type."}
+                {isPt ? "Nenhum alvo disponível para este tipo." : "No target available for this type."}
               </div>
             )}
           </label>
@@ -310,7 +327,7 @@ export function WatchPage() {
             className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 text-xs font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer shadow-xs"
           >
             <Eye className="w-3.5 h-3.5" />
-            <span>{saving ? (language === "pt" ? "Salvando..." : "Saving...") : (language === "pt" ? "Iniciar Observação" : "Start Watching")}</span>
+            <span>{saving ? (isPt ? "Salvando..." : "Saving...") : (isPt ? "Iniciar Observação" : "Start Watching")}</span>
           </button>
         </div>
 
@@ -318,24 +335,26 @@ export function WatchPage() {
         <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-5 bg-white dark:bg-zinc-900/30 shadow-xs">
           <div className="flex items-center justify-between gap-3 border-b border-zinc-100 dark:border-zinc-800 pb-3">
             <div>
-              <div className="text-sm font-semibold">{language === "pt" ? "Alvos em Observação" : "Watched Targets"}</div>
-              <div className="text-[11px] text-zinc-400 font-mono mt-0.5">{watchTargets.length} {language === "pt" ? "alvo(s) ativos" : "active target(s)"}</div>
+              <div className="text-sm font-semibold">{isPt ? "Alvos em Observação" : "Watched Targets"}</div>
+              <div className="text-[11px] text-zinc-500 dark:text-zinc-400 font-mono mt-0.5 tabular-nums">
+                {watchTargets.length} {isPt ? "alvo(s) ativo(s)" : "active target(s)"}
+              </div>
             </div>
             <button
               type="button"
               onClick={() => void load()}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <RefreshCw className={`w-3 h-3 ${loading ? "animate-spin" : ""}`} />
-              <span>Refresh</span>
+              <span>{isPt ? "Atualizar" : "Refresh"}</span>
             </button>
           </div>
 
           <div className="mt-3 space-y-2 max-h-[380px] overflow-y-auto">
             {watchTargets.length === 0 ? (
               <div className="py-12 text-center text-xs text-zinc-400">
-                {language === "pt" ? "Nenhum alvo de observação configurado ainda." : "No watch targets configured yet."}
+                {isPt ? "Nenhum alvo de observação configurado ainda." : "No watch targets configured yet."}
               </div>
             ) : (
               watchTargets.map((watch) => {
@@ -346,7 +365,7 @@ export function WatchPage() {
                     <div className="flex min-w-0 items-center gap-2.5">
                       <Icon className="w-4 h-4 text-sky-500 shrink-0" />
                       <div className="min-w-0">
-                        <div className="text-[9px] font-mono font-bold uppercase tracking-wider text-zinc-400">{label ? (language === "pt" ? label.pt : label.en) : watch.type}</div>
+                        <div className="text-[9px] font-mono font-bold uppercase tracking-wider text-zinc-400">{label ? (isPt ? label.pt : label.en) : watch.type}</div>
                         <div className="font-mono text-xs font-medium truncate text-zinc-800 dark:text-zinc-200" title={watch.target}>{watch.target}</div>
                       </div>
                     </div>
@@ -354,7 +373,7 @@ export function WatchPage() {
                       type="button"
                       onClick={() => void removeWatch(String(watch.id))}
                       className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer"
-                      title={language === "pt" ? "Remover observador" : "Remove watch"}
+                      title={isPt ? "Remover observador" : "Remove watch"}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -372,18 +391,18 @@ export function WatchPage() {
           <div className="flex items-center gap-2">
             <Activity className="w-4 h-4 text-emerald-500" />
             <h2 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 uppercase font-mono tracking-wider">
-              {language === "pt" ? "Feed de Eventos em Tempo Real" : "Real-Time Event Stream"}
+              {isPt ? "Feed de Eventos em Tempo Real" : "Real-Time Event Stream"}
             </h2>
           </div>
-          <span className="text-[10px] font-mono text-zinc-400">
-            {events.length} {language === "pt" ? "eventos capturados" : "captured events"}
+          <span className="text-[10px] font-mono text-zinc-400 tabular-nums">
+            {events.length} {isPt ? "eventos capturados" : "captured events"}
           </span>
         </div>
 
         <div className="divide-y divide-zinc-100 dark:divide-zinc-800/80 max-h-[400px] overflow-y-auto">
           {events.length === 0 ? (
             <p className="py-8 text-center text-xs text-zinc-400">
-              {language === "pt" ? "Nenhum evento registrado ainda." : "No events recorded yet."}
+              {isPt ? "Nenhum evento registrado ainda." : "No events recorded yet."}
             </p>
           ) : (
             events.slice(0, 30).map((ev: any, idx: number) => {
@@ -402,11 +421,11 @@ export function WatchPage() {
                     </div>
                     <div className="min-w-0">
                       <div className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">{ev.event}</div>
-                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 line-clamp-1">{ev.reason || (language === "pt" ? "Evento capturado pela observação contínua." : "Event captured by continuous observation.")}</div>
-                      <div className="flex items-center gap-2 mt-1 text-[10px] font-mono text-zinc-400">
-                        <span>{ev.actor || "Git Author"}</span>
-                        <span>•</span>
-                        <span>{new Date(ev.timestamp).toLocaleString(language === "pt" ? "pt-BR" : "en-US")}</span>
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 line-clamp-1">{ev.reason || (isPt ? "Evento capturado pela observação contínua." : "Event captured by continuous observation.")}</div>
+                      <div className="flex items-center gap-2 mt-1 text-[10px] font-mono text-zinc-400 tabular-nums">
+                        <span>{ev.actor || (isPt ? "Autor" : "Author")}</span>
+                        <span>·</span>
+                        <span>{new Date(ev.timestamp).toLocaleString(isPt ? "pt-BR" : "en-US")}</span>
                       </div>
                     </div>
                   </div>
@@ -417,7 +436,7 @@ export function WatchPage() {
                       target="_blank"
                       rel="noopener noreferrer"
                       className="p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 transition-colors shrink-0"
-                      title={language === "pt" ? "Ver no GitHub" : "View on GitHub"}
+                      title={isPt ? "Ver no GitHub" : "View on GitHub"}
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                     </a>

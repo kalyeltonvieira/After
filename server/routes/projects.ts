@@ -1,6 +1,14 @@
 import express, { Router } from "express";
 import type { Response } from "express";
-import { getAdminFirestore, requireGitHubUser, type AuthenticatedRequest } from "../auth.js";
+import { requireGitHubUser, type AuthenticatedRequest } from "../auth.js";
+import {
+  deleteProjectDoc,
+  getProjectDoc,
+  listProjectsByOwner,
+  sanitizeData,
+  sanitizeDocId,
+  saveProjectDoc,
+} from "../localStore.js";
 import {
   createGitHubSession,
   getGitHubToken,
@@ -12,7 +20,7 @@ import {
   createOAuthState,
   consumeOAuthState,
 } from "../githubSession.js";
-import { loadProjectContext, fetchProjectViaRest } from "../projectContext.js";
+import { loadProjectContext } from "../projectContext.js";
 import { enqueueIncrementalAnalysis } from "../services/incrementalAnalysis.js";
 import { persistGraphSnapshot } from "../services/graphStore.js";
 import { analyzeSource } from "../services/codeAnalyzer.js";
@@ -32,17 +40,8 @@ import {
 export const projectsRouter = Router();
 export { parseGitHubRepo, sanitizeGitHubRepo };
 
-/**
- * Validates and sanitizes a candidate Firestore document ID or path segment.
- * Ensures the value is a non-empty string without forward slashes or invalid references (., ..).
- */
-export function validateFirestoreDocPath(docId: unknown): string | null {
-  if (typeof docId !== "string") return null;
-  const trimmed = docId.trim();
-  if (!trimmed || trimmed === "." || trimmed === ".." || trimmed.includes("/") || trimmed.length > 1500) {
-    return null;
-  }
-  return trimmed;
+export function validateProjectDocPath(docId: unknown): string | null {
+  return sanitizeDocId(docId);
 }
 
 async function resolveGitHubToken(
@@ -217,10 +216,9 @@ projectsRouter.get("/github-auth-url", async (req: express.Request, res: express
   const clientId = process.env.GITHUB_CLIENT_ID;
   if (!clientId) return res.status(503).json({ error: "GitHub OAuth is not configured on the server." });
   const state = await createOAuthState("guest");
-  const protocol = req.get('x-forwarded-proto') || 'https';
+  const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
   const host = req.get('x-forwarded-host') || req.get('host');
-  // Use the active runtime URL or fallback to the current dev domain
-  const currentHost = host && host.includes('run.app') ? host : 'ais-dev-g6ya6dmrcw76moj3b7zpt7-272061137988.us-west2.run.app';
+  const currentHost = host || 'ais-dev-g6ya6dmrcw76moj3b7zpt7-272061137988.us-west2.run.app';
   const baseUrl = (process.env.APP_URL || `${protocol}://${currentHost}`).replace(/\/$/, "");
   const redirectUri = `${baseUrl}/api/projects/github-callback`;
   const authUrl = `https://github.com/login/oauth/authorize?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=repo%20read:user%20user:email&state=${encodeURIComponent(state)}`;
@@ -353,13 +351,13 @@ projectsRouter.post("/github-link", requireGitHubUser, async (req: Authenticated
 
 // Configure or repair the GitHub webhook used by Continuous Observation.
 projectsRouter.post("/webhook", requireGitHubUser, async (req: AuthenticatedRequest, res: Response) => {
-  const projectId = validateFirestoreDocPath(req.body?.projectId);
+  const projectId = validateProjectDocPath(req.body?.projectId);
   if (!projectId) return res.status(400).json({ error: "A valid, non-empty projectId is required." });
   if (!process.env.GITHUB_WEBHOOK_SECRET) {
     return res.status(503).json({ error: "GITHUB_WEBHOOK_SECRET is not configured." });
   }
 
-  const context = await loadProjectContext(projectId, req.user?.uid || "github-user", req.firebaseToken);
+  const context = await loadProjectContext(projectId, req.user?.uid || "github-user");
   if (!context) return res.status(404).json({ error: "Project not found or not owned by the current user." });
 
   const token = (await resolveGitHubToken(req, res)) || undefined;
@@ -375,12 +373,12 @@ projectsRouter.post("/webhook", requireGitHubUser, async (req: AuthenticatedRequ
     });
 
     try {
-      await getAdminFirestore().collection("projects").doc(projectId).set({
+      await saveProjectDoc(projectId, {
         webhookConfigured: Boolean(result.webhookConfigured),
         updatedAt: new Date().toISOString(),
       }, { merge: true });
-    } catch (fsErr: any) {
-      console.warn("Could not save webhook status to Firestore:", fsErr?.message || fsErr);
+    } catch (storeErr: any) {
+      console.warn("Could not save webhook status:", storeErr?.message || storeErr);
     }
 
     if (!result.webhookConfigured) {
@@ -396,7 +394,7 @@ projectsRouter.post("/webhook", requireGitHubUser, async (req: AuthenticatedRequ
   }
 });
 
-async function computeProjectStatistics(
+export async function computeProjectStatistics(
   context: {
     project: Record<string, any> & { id: string };
     timeline: any[];
@@ -474,9 +472,11 @@ async function computeProjectStatistics(
           const langs = await langRes.json();
           if (langs && typeof langs === "object" && Object.keys(langs).length > 0) {
             languagesBreakdown = langs as Record<string, number>;
-            const totalBytes: number = (Object.values(langs) as number[]).reduce((acc: number, val: number) => acc + (Number(val) || 0), 0);
-            if (Number(totalBytes) > 0) {
-              linesOfCode = Math.round(Number(totalBytes) / 32);
+            if (linesOfCode === 0) {
+              const totalBytes: number = (Object.values(langs) as number[]).reduce((acc: number, val: number) => acc + (Number(val) || 0), 0);
+              if (Number(totalBytes) > 0) {
+                linesOfCode = Math.round(Number(totalBytes) / 32);
+              }
             }
           }
         }
@@ -494,7 +494,7 @@ async function computeProjectStatistics(
     linesOfCode,
     totalCommits,
     activeContributors,
-    fileCount: graphNodes.length || Number(project.fileCount) || 0,
+    fileCount: Number(project.fileCount) || graphNodes.length || 0,
     architectureNodes: graphNodes.length,
     architectureEdges: context.graphEdges?.length || 0,
     insightsCount: context.insights?.length || 0,
@@ -515,10 +515,10 @@ projectsRouter.get("/", requireGitHubUser, async (req: AuthenticatedRequest, res
     const githubToken = (await resolveGitHubToken(req, res)) || undefined;
 
     if (requestedId) {
-      const cleanId = validateFirestoreDocPath(requestedId);
+      const cleanId = validateProjectDocPath(requestedId);
       if (!cleanId) return res.status(400).json({ error: "A valid, non-empty projectId is required." });
 
-      const context = await loadProjectContext(cleanId, req.user?.uid || "github-user", req.firebaseToken);
+      const context = await loadProjectContext(cleanId, req.user?.uid || "github-user");
       if (!context) return res.status(404).json({ error: "Project not found or not owned by the current user." });
 
       const statistics = await computeProjectStatistics(context, githubToken);
@@ -540,45 +540,38 @@ projectsRouter.get("/", requireGitHubUser, async (req: AuthenticatedRequest, res
       });
     }
 
-    // List all projects for current user using authenticated token
-    // List all projects for current user using REST API
-    let projectsList: any[] = [];
-    try {
-      const snapshot = await getAdminFirestore()
-        .collection("projects")
-        .where("ownerId", "==", req.user?.uid || "")
-        .get();
-      projectsList = snapshot.docs.map((doc) => ({ ...doc.data(), id: doc.id }));
-    } catch (err: any) {
-      console.error("Admin Firestore project listing failed:", err?.message || err);
-      projectsList = [];
-    }
+    const projectsList = await listProjectsByOwner(req.user?.uid || "");
+
+    projectsList.sort(
+      (a, b) =>
+        new Date(b.updatedAt || b.createdAt || 0).getTime() -
+        new Date(a.updatedAt || a.createdAt || 0).getTime()
+    );
 
     const projectsWithStats = await Promise.all(
       projectsList.map(async (proj) => {
         const events = Array.isArray(proj.events) ? proj.events : [];
         const graphNodes = Array.isArray(proj.graphNodes) ? proj.graphNodes : [];
         const commitCount =
-          events.filter((e: any) => e.id?.startsWith("commit_") || e.metadata?.type === "commit").length ||
+          events.filter((e: any) => e.id?.startsWith("commit_") || e.metadata?.type === "commit" || Boolean(e.metadata?.sha)).length ||
           events.length;
-        const uniqueActors = new Set(events.map((e: any) => e.actor).filter(Boolean));
+        const uniqueActors = new Set(
+          events
+            .map((e: any) => String(e.actor || "").trim())
+            .filter((actor: string) => actor && actor !== "Unknown" && actor !== "Git Author")
+        );
 
         return {
+          ...proj,
           id: proj.id,
-          name: proj.name,
-          repository: proj.repository,
-          branch: proj.branch,
-          framework: proj.framework,
-          language: proj.language,
-          createdAt: proj.createdAt,
-          updatedAt: proj.updatedAt,
+          ownerId: proj.ownerId || req.user?.uid,
           statistics: {
-            linesOfCode: proj.linesOfCode || (graphNodes.length ? graphNodes.length * 115 : 1450),
-            totalCommits: proj.totalCommits || commitCount,
-            activeContributors: uniqueActors.size || 1,
+            linesOfCode: Number(proj.linesOfCode) || 0,
+            totalCommits: Number(proj.totalCommits) || commitCount,
+            activeContributors: Number(proj.activeContributors) || uniqueActors.size || 0,
             architectureNodes: graphNodes.length,
-            openIssues: proj.openIssues || 0,
-            stars: proj.stars || 0,
+            openIssues: Number(proj.openIssues) || 0,
+            stars: Number(proj.stars) || 0,
           },
         };
       })
@@ -594,35 +587,60 @@ projectsRouter.get("/", requireGitHubUser, async (req: AuthenticatedRequest, res
   }
 });
 
-// GET /api/projects/:projectId - Retrieves specific project with computed statistics
-projectsRouter.get("/:projectId", requireGitHubUser, async (req: AuthenticatedRequest, res: Response) => {
+// POST /api/projects - Creates a project owned by the authenticated GitHub user
+projectsRouter.post("/", requireGitHubUser, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const cleanId = validateFirestoreDocPath(req.params.projectId);
-    if (!cleanId) return res.status(400).json({ error: "Invalid projectId." });
+    const ownerId = req.user?.uid;
+    if (!ownerId) {
+      return res.status(401).json({ error: "Authenticated GitHub user identity is required." });
+    }
 
-    const githubToken = (await resolveGitHubToken(req, res)) || undefined;
-    const context = await loadProjectContext(cleanId, req.user?.uid || "github-user", req.firebaseToken);
-    if (!context) return res.status(404).json({ error: "Project not found or not owned by the current user." });
+    const body = req.body || {};
+    const projectId =
+      validateProjectDocPath(body.id) ||
+      `proj_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const now = new Date().toISOString();
+    const existing = await getProjectDoc(projectId);
+    if (existing && existing.ownerId && existing.ownerId !== ownerId) {
+      return res.status(403).json({ error: "Project ID is already owned by another account." });
+    }
 
-    const statistics = await computeProjectStatistics(context, githubToken);
-
-    return res.json({
-      projectId: cleanId,
-      project: context.project,
-      statistics,
+    const projectDoc = sanitizeData({
+      ...body,
+      id: projectId,
+      ownerId,
+      name: String(body.name || "Untitled Project").trim(),
+      description: String(body.description || "").trim(),
+      repository: String(body.repository || "unconnected").trim(),
+      branch: String(body.branch || "unselected").trim(),
+      framework: String(body.framework || "Standard").trim(),
+      language: String(body.language || "TypeScript").trim(),
+      githubConnected: Boolean(body.githubConnected),
+      telemetryConnected: Boolean(body.telemetryConnected),
+      graphNodes: Array.isArray(body.graphNodes) ? body.graphNodes : [],
+      graphEdges: Array.isArray(body.graphEdges) ? body.graphEdges : [],
+      events: Array.isArray(body.events) ? body.events : [],
+      insights: Array.isArray(body.insights) ? body.insights : [],
+      experiments: Array.isArray(body.experiments) ? body.experiments : [],
+      memoryEntries: Array.isArray(body.memoryEntries) ? body.memoryEntries : [],
+      createdAt: existing?.createdAt || body.createdAt || now,
+      updatedAt: now,
     });
+
+    await saveProjectDoc(projectId, projectDoc, { merge: true });
+    return res.status(201).json({ project: projectDoc });
   } catch (error: any) {
-    console.error("GET /api/projects/:projectId error:", error);
-    return res.status(500).json({ error: error?.message || "Failed to retrieve project statistics." });
+    console.error("POST /api/projects error:", error);
+    return res.status(500).json({ error: error?.message || "Failed to create project." });
   }
 });
 
 // Persistent analysis job status and explicit incremental re-processing.
 projectsRouter.get("/analysis-jobs/latest", requireGitHubUser, async (req: AuthenticatedRequest, res) => {
   try {
-    const projectId = validateFirestoreDocPath(req.query.projectId);
+    const projectId = validateProjectDocPath(req.query.projectId);
     if (!projectId) return res.status(400).json({ error: "A valid, non-empty projectId is required." });
-    const context = await loadProjectContext(projectId, req.user?.uid || "github-user", req.firebaseToken);
+    const context = await loadProjectContext(projectId, req.user?.uid || "github-user");
     if (!context) return res.status(404).json({ error: "Project not found or not owned by the current user." });
     const jobs = Array.isArray(context.project.analysisJobs)
       ? [...context.project.analysisJobs]
@@ -638,9 +656,9 @@ projectsRouter.get("/analysis-jobs/latest", requireGitHubUser, async (req: Authe
 projectsRouter.post("/analysis-jobs", requireGitHubUser, async (req: AuthenticatedRequest, res) => {
   try {
     const { projectId, changedFiles, removedFiles, commitSha } = req.body || {};
-    const cleanProjectId = validateFirestoreDocPath(projectId);
+    const cleanProjectId = validateProjectDocPath(projectId);
     if (!cleanProjectId) return res.status(400).json({ error: "A valid, non-empty projectId is required." });
-    const context = await loadProjectContext(cleanProjectId, req.user?.uid || "github-user", req.firebaseToken);
+    const context = await loadProjectContext(cleanProjectId, req.user?.uid || "github-user");
     if (!context) return res.status(404).json({ error: "Project not found or not owned by the current user." });
     const project: any = context.project;
     const files = Array.isArray(changedFiles) ? changedFiles.filter((value: any) => typeof value === "string") : [];
@@ -664,10 +682,10 @@ projectsRouter.post("/analysis-jobs", requireGitHubUser, async (req: Authenticat
 // Calculate direct and transitive impact from persisted, evidence-backed graph edges.
 projectsRouter.post("/impact", requireGitHubUser, async (req: AuthenticatedRequest, res) => {
   try {
-    const projectId = validateFirestoreDocPath(req.body?.projectId);
+    const projectId = validateProjectDocPath(req.body?.projectId);
     const nodeId = typeof req.body?.nodeId === "string" && req.body.nodeId.trim() ? req.body.nodeId.trim() : null;
     if (!projectId || !nodeId) return res.status(400).json({ error: "A valid, non-empty projectId and nodeId are required." });
-    const context = await loadProjectContext(projectId, req.user?.uid || "github-user", req.firebaseToken);
+    const context = await loadProjectContext(projectId, req.user?.uid || "github-user");
     if (!context) return res.status(404).json({ error: "Project not found or not owned by the current user." });
     const node = context.graphNodes.find((item: any) => item.id === nodeId);
     if (!node) return res.status(404).json({ error: "Graph node not found." });
@@ -774,15 +792,21 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
     }
     const branch = requestedBranch || repoData.default_branch || "main";
 
-    // 2. Fetch Recent Real Commits for Timeline
+    // 2. Fetch Recent Real Commits & Language Telemetry
     let realEvents: any[] = [];
+    let observedCommitCount = 0;
+    let repositoryLanguages: Record<string, number> = {};
     try {
-      const commitsRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/commits?sha=${branch}&per_page=15`, { headers });
+      const [commitsRes, languagesRes] = await Promise.all([
+        fetch(`https://api.github.com/repos/${owner}/${repo}/commits?sha=${branch}&per_page=15`, { headers }),
+        fetch(`https://api.github.com/repos/${owner}/${repo}/languages`, { headers }),
+      ]);
       if (commitsRes.ok) {
         const commitsText = await commitsRes.text();
         let commits: any = null;
         try { commits = JSON.parse(commitsText); } catch { commits = []; }
         if (Array.isArray(commits)) {
+          observedCommitCount = commits.length;
           realEvents = commits.map((c: any, index: number) => {
             const dateStr = c.commit?.author?.date || c.commit?.committer?.date || new Date().toISOString();
             const author = c.commit?.author?.name || c.author?.login || "Git Author";
@@ -805,8 +829,14 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
           });
         }
       }
+      if (languagesRes.ok) {
+        const langBody = await languagesRes.json().catch(() => null);
+        if (langBody && typeof langBody === "object" && !Array.isArray(langBody)) {
+          repositoryLanguages = langBody as Record<string, number>;
+        }
+      }
     } catch (commitErr) {
-      console.warn("Could not fetch commits:", commitErr);
+      console.warn("Could not fetch commits/languages:", commitErr);
     }
 
     // Observe recent PRs, issues, and releases as first-class Software Memory evidence.
@@ -1407,15 +1437,11 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
     }
 
     let webhookConfigured = false;
-    const requestedProjectId = validateFirestoreDocPath(req.body?.projectId);
-    if (requestedProjectId && req.firebaseToken) {
-      try {
-        const proj = await fetchProjectViaRest(requestedProjectId, req.firebaseToken);
-        if (proj) {
-          webhookConfigured = Boolean(proj.webhookConfigured);
-        }
-      } catch {
-        // Non-blocking fallback
+    const requestedProjectId = validateProjectDocPath(req.body?.projectId);
+    if (requestedProjectId) {
+      const existingByReq = await getProjectDoc(requestedProjectId);
+      if (existingByReq) {
+        webhookConfigured = Boolean(existingByReq.webhookConfigured);
       }
     }
 
@@ -1439,11 +1465,11 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
       }
     }
 
-    // Persist the analyzed project through the server's trusted Firestore identity.
-    // The browser may be unable to write directly when client-side Firestore rules
-    // are stricter; without this write the UI can show a local cached project while
-    // telemetry endpoints correctly report that no owned server-side project exists.
-    const persistedProjectId = validateFirestoreDocPath(req.body?.projectId);
+    const rawProjectId = req.body?.projectId;
+    const persistedProjectId =
+      rawProjectId !== undefined
+        ? validateProjectDocPath(rawProjectId)
+        : `proj_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     if (!persistedProjectId) {
       return res.status(400).json({ error: "A valid projectId is required to save repository analysis." });
     }
@@ -1453,9 +1479,8 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
       return res.status(401).json({ error: "Authenticated GitHub user identity is missing." });
     }
 
-    const projectRef = getAdminFirestore().collection("projects").doc(persistedProjectId);
-    const existingProject = await projectRef.get();
-    const existingOwnerId = existingProject.exists ? existingProject.get("ownerId") : undefined;
+    const existingProject = await getProjectDoc(persistedProjectId);
+    const existingOwnerId = existingProject?.ownerId;
 
     if (existingOwnerId && existingOwnerId !== ownerId) {
       return res.status(403).json({
@@ -1463,7 +1488,27 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
       });
     }
 
-    const analyzedProject = {
+    let inspectedLinesOfCode = 0;
+    for (const content of sourceContents.values()) {
+      if (content) {
+        inspectedLinesOfCode += content.split(/\r\n|\r|\n/).length;
+      }
+    }
+    const languageTotalBytes = Object.values(repositoryLanguages).reduce((sum, val) => sum + (Number(val) || 0), 0);
+    const computedLinesOfCode =
+      inspectedLinesOfCode > 0
+        ? inspectedLinesOfCode
+        : languageTotalBytes > 0
+        ? Math.round(languageTotalBytes / 32)
+        : 0;
+    const uniqueContributorsCount = new Set(
+      realEvents
+        .map((ev: any) => String(ev.actor || "").trim())
+        .filter((actor: string) => actor && actor !== "Unknown" && actor !== "Git Author")
+    ).size;
+    const fileCount = fileBlobs.length;
+
+    const analyzedProject = sanitizeData({
       id: persistedProjectId,
       ownerId,
       name: repoData.name,
@@ -1473,26 +1518,35 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
       defaultBranch: repoData.default_branch || "main",
       framework: detectedFramework,
       language: detectedLanguage,
+      languages: repositoryLanguages,
+      linesOfCode: computedLinesOfCode,
+      totalCommits: observedCommitCount || realEvents.length,
+      activeContributors: uniqueContributorsCount,
+      fileCount,
       stars: repoData.stargazers_count || 0,
       openIssues: repoData.open_issues_count || 0,
       githubConnected: true,
       telemetryConnected: false,
       webhookConfigured,
+      analysisStatus: "completed",
       graphNodes,
       graphEdges,
       events: realEvents,
       insights: realInsights,
       memoryEntries: observedMemoryEntries,
       updatedAt: new Date().toISOString(),
-      ...(existingProject.exists ? {} : { createdAt: new Date().toISOString() }),
-    };
+      ...(existingProject ? {} : { createdAt: new Date().toISOString() }),
+    });
 
-    await projectRef.set(analyzedProject, { merge: true });
+    await saveProjectDoc(persistedProjectId, analyzedProject, { merge: true });
+    await persistGraphSnapshot(persistedProjectId, graphNodes, graphEdges, "graph-v2");
 
     // Return real extracted architecture
     return res.json({
-      projectId: requestedProjectId,
+      projectId: persistedProjectId,
       project: {
+        id: persistedProjectId,
+        ownerId,
         name: repoData.name,
         description: repoData.description || `Monitored GitHub repository (${repoData.full_name})`,
         repository: sanitizeGitHubRepo(repoData.full_name) || `${owner}/${repo}`,
@@ -1500,6 +1554,11 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
         defaultBranch: repoData.default_branch || "main",
         framework: detectedFramework,
         language: detectedLanguage,
+        languages: repositoryLanguages,
+        linesOfCode: computedLinesOfCode,
+        totalCommits: observedCommitCount || realEvents.length,
+        activeContributors: uniqueContributorsCount,
+        fileCount,
         stars: repoData.stargazers_count || 0,
         openIssues: repoData.open_issues_count || 0,
         githubConnected: true,
@@ -1530,14 +1589,14 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
  * Computes direct and transitive dependencies, affected tests/APIs, and blast radius.
  */
 projectsRouter.post("/impact-analysis", requireGitHubUser, async (req: AuthenticatedRequest, res: Response) => {
-  const projectId = validateFirestoreDocPath(req.body?.projectId);
+  const projectId = validateProjectDocPath(req.body?.projectId);
   const nodeId = String(req.body?.nodeId || "").trim();
 
   if (!projectId || !nodeId) {
     return res.status(400).json({ error: "projectId and nodeId are required." });
   }
 
-  const context = await loadProjectContext(projectId, req.user?.uid || "github-user", req.firebaseToken);
+  const context = await loadProjectContext(projectId, req.user?.uid || "github-user");
   if (!context) {
     return res.status(404).json({ error: "Project not found or not owned by the current user." });
   }
@@ -1548,4 +1607,82 @@ projectsRouter.post("/impact-analysis", requireGitHubUser, async (req: Authentic
   }
 
   return res.json({ impact });
+});
+
+// GET /api/projects/:projectId - Retrieves specific project with computed statistics
+projectsRouter.get("/:projectId", requireGitHubUser, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const cleanId = validateProjectDocPath(req.params.projectId);
+    if (!cleanId) return res.status(400).json({ error: "Invalid projectId." });
+
+    const githubToken = (await resolveGitHubToken(req, res)) || undefined;
+    const context = await loadProjectContext(cleanId, req.user?.uid || "github-user");
+    if (!context) return res.status(404).json({ error: "Project not found or not owned by the current user." });
+
+    const statistics = await computeProjectStatistics(context, githubToken);
+
+    return res.json({
+      projectId: cleanId,
+      project: context.project,
+      statistics,
+    });
+  } catch (error: any) {
+    console.error("GET /api/projects/:projectId error:", error);
+    return res.status(500).json({ error: error?.message || "Failed to retrieve project statistics." });
+  }
+});
+
+// PATCH /api/projects/:projectId - Updates an owned project document
+projectsRouter.patch("/:projectId", requireGitHubUser, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const ownerId = req.user?.uid;
+    if (!ownerId) return res.status(401).json({ error: "Authenticated GitHub user identity is required." });
+
+    const cleanId = validateProjectDocPath(req.params.projectId);
+    if (!cleanId) return res.status(400).json({ error: "Invalid projectId." });
+
+    const existing = await getProjectDoc(cleanId);
+    if (!existing) return res.status(404).json({ error: "Project not found." });
+    if (existing.ownerId !== ownerId) {
+      return res.status(403).json({ error: "Project not owned by the current user." });
+    }
+
+    const { id: _ignoredId, ownerId: _ignoredOwner, createdAt: _ignoredCreated, ...mutableFields } = req.body || {};
+    const updatePayload = sanitizeData({
+      ...mutableFields,
+      updatedAt: new Date().toISOString(),
+    });
+
+    const updated = await saveProjectDoc(cleanId, updatePayload, { merge: true });
+    return res.json({
+      projectId: cleanId,
+      project: { ...updated, id: cleanId, ownerId },
+    });
+  } catch (error: any) {
+    console.error("PATCH /api/projects/:projectId error:", error);
+    return res.status(500).json({ error: error?.message || "Failed to update project." });
+  }
+});
+
+// DELETE /api/projects/:projectId - Deletes an owned project document
+projectsRouter.delete("/:projectId", requireGitHubUser, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const ownerId = req.user?.uid;
+    if (!ownerId) return res.status(401).json({ error: "Authenticated GitHub user identity is required." });
+
+    const cleanId = validateProjectDocPath(req.params.projectId);
+    if (!cleanId) return res.status(400).json({ error: "Invalid projectId." });
+
+    const existing = await getProjectDoc(cleanId);
+    if (!existing) return res.status(404).json({ error: "Project not found." });
+    if (existing.ownerId !== ownerId) {
+      return res.status(403).json({ error: "Project not owned by the current user." });
+    }
+
+    await deleteProjectDoc(cleanId);
+    return res.json({ deleted: true, projectId: cleanId });
+  } catch (error: any) {
+    console.error("DELETE /api/projects/:projectId error:", error);
+    return res.status(500).json({ error: error?.message || "Failed to delete project." });
+  }
 });

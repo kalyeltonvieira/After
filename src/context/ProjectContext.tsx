@@ -1,22 +1,7 @@
 import { authenticatedHeaders } from "../lib/api";
-import { buildCommitMemoryEntries, sanitizeFirestoreData } from "../lib/firestoreSanitize";
+import { buildCommitMemoryEntries, sanitizeProjectData } from "../lib/projectMemory";
 import React, { createContext, useContext, useEffect, useState } from "react";
-import {
-  collection,
-  query,
-  where,
-  onSnapshot,
-  doc,
-  setDoc,
-  deleteDoc,
-  updateDoc,
-} from "firebase/firestore";
 import { useAuth } from "../lib/auth";
-import {
-  db,
-  handleFirestoreError,
-  OperationType,
-} from "../lib/firebase";
 import {
   Project,
   ProjectEvent,
@@ -108,7 +93,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [scanStage, setScanStage] = useState<ScanStage>("idle");
 
-  // 1. Subscribe to User's Projects in Firestore
+  // 1. Load User's Projects from authenticated backend API
   useEffect(() => {
     if (!user?.uid) {
       setProjects([]);
@@ -125,85 +110,69 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    const projectsQuery = query(
-      collection(db, "projects"),
-      where("ownerId", "==", user.uid)
-    );
+    let cancelled = false;
+    const cacheKey = `after.cached_projects.${user.uid}`;
 
-    const unsubscribe = onSnapshot(
-      projectsQuery,
-      (snapshot) => {
-        const list: Project[] = [];
-        snapshot.forEach((docSnap) => {
-          list.push(docSnap.data() as Project);
+    try {
+      const cached = localStorage.getItem(cacheKey);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setProjects(parsed);
+          setCurrentProject((prev) => prev || parsed[0]);
+        }
+      }
+    } catch {}
+
+    const loadProjects = async () => {
+      try {
+        const res = await fetch("/api/projects", {
+          credentials: "include",
+          headers: await authenticatedHeaders(),
         });
-
-        // Sort by updatedAt descending
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          console.warn("Could not load projects from /api/projects:", errBody?.error || res.status);
+          return;
+        }
+        const data = await res.json();
+        const list: Project[] = Array.isArray(data.projects) ? data.projects : [];
         list.sort(
           (a, b) =>
             new Date(b.updatedAt || b.createdAt).getTime() -
             new Date(a.updatedAt || a.createdAt).getTime()
         );
 
+        if (cancelled) return;
+
         try {
-          localStorage.setItem(`after.cached_projects.${user.uid}`, JSON.stringify(list));
+          localStorage.setItem(cacheKey, JSON.stringify(list));
         } catch {}
 
         setProjects(list);
-
-        // Keep or select current project
         setCurrentProject((prev) => {
           if (!prev && list.length > 0) return list[0];
-          if (prev && !list.find((p) => p.id === prev.id)) {
-            return list.length > 0 ? list[0] : null;
-          }
           if (prev) {
             const updated = list.find((p) => p.id === prev.id);
-            return updated || null;
+            return updated || (list.length > 0 ? list[0] : null);
           }
           return null;
         });
-
-        setLoadingProjects(false);
-      },
-      async (error) => {
-        console.warn("Firestore live snapshot error, loading cached/API projects:", error?.message || error);
-        try {
-          const cached = localStorage.getItem(`after.cached_projects.${user.uid}`);
-          if (cached) {
-            const parsed = JSON.parse(cached);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              setProjects(parsed);
-              setCurrentProject((prev) => prev || parsed[0]);
-              setLoadingProjects(false);
-              return;
-            }
-          }
-        } catch {}
-
-        try {
-          const res = await fetch("/api/projects", { headers: await authenticatedHeaders() });
-          if (res.ok) {
-            const data = await res.json();
-            if (Array.isArray(data.projects) && data.projects.length > 0) {
-              setProjects(data.projects);
-              setCurrentProject((prev) => prev || data.projects[0]);
-              setLoadingProjects(false);
-              return;
-            }
-          }
-        } catch {}
-
-        setLoadingProjects(false);
+      } catch (err: any) {
+        console.warn("Failed to fetch /api/projects:", err?.message || err);
+      } finally {
+        if (!cancelled) setLoadingProjects(false);
       }
-    );
+    };
 
-    return () => unsubscribe();
+    void loadProjects();
+
+    return () => {
+      cancelled = true;
+    };
   }, [user?.uid]);
 
-  // 2. Hydrate analysis state from the project document itself.
-  // This keeps repository connection functional even when named Firestore
-  // subcollection rules have not yet been deployed in the environment.
+  // 2. Hydrate analysis state from the project record itself.
   useEffect(() => {
     if (!user || !currentProject || currentProject.ownerId !== user.uid) {
       setEvents([]);
@@ -233,6 +202,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
     const loadJobs = async () => {
       try {
         const response = await fetch(`/api/projects/analysis-jobs/latest?projectId=${encodeURIComponent(currentProject.id)}`, {
+          credentials: "include",
           headers: await authenticatedHeaders(),
         });
         const body = await response.json().catch(() => ({}));
@@ -248,6 +218,12 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
       window.clearInterval(timer);
     };
   }, [user, currentProject?.id, currentProject?.ownerId]);
+
+  // Reset contextual drawers/modals when active project switches
+  useEffect(() => {
+    setSelectedNodeForWhy(null);
+    setAiContext(null);
+  }, [currentProject?.id]);
 
   // 3. Assemble graph nodes and edges strictly from real project definition & experiments
   useEffect(() => {
@@ -318,37 +294,8 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
     setIsAnalyzing(true);
     const projectId = `proj_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const now = new Date().toISOString();
-    const projectRef = doc(db, "projects", projectId);
 
     try {
-      // Persist a truthful pending state before starting network analysis.
-      const pendingProject = {
-        id: projectId,
-        ownerId: user.uid,
-        name: normalizedRepository.split("/").pop() || normalizedRepository,
-        description: "Repository analysis in progress",
-        repository: normalizedRepository,
-        branch: branch?.trim() || "main",
-        githubConnected: false,
-        analysisStatus: "pending" as const,
-        graphNodes: [],
-        graphEdges: [],
-        events: [],
-        insights: [],
-        memoryEntries: [],
-        experiments: [],
-        watchTargets: [],
-        notifications: [],
-        analysisJobs: [],
-        createdAt: now,
-        updatedAt: now,
-      };
-      // Persist provisional project record (non-blocking if Firestore rules/network are slow)
-      try {
-        await setDoc(projectRef, sanitizeFirestoreData(pendingProject));
-      } catch (fsErr) {
-        console.warn("Could not save provisional project to Firestore, proceeding with analysis:", fsErr);
-      }
 
       const res = await fetch("/api/projects/analyze-repository", {
         method: "POST",
@@ -501,6 +448,11 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
         language: typeof data.project.language === "string" ? data.project.language : "Unknown",
         ...(Number.isFinite(data.project.stars) ? { stars: Number(data.project.stars) } : {}),
         ...(Number.isFinite(data.project.openIssues) ? { openIssues: Number(data.project.openIssues) } : {}),
+        ...(Number.isFinite(data.project.linesOfCode) ? { linesOfCode: Number(data.project.linesOfCode) } : {}),
+        ...(Number.isFinite(data.project.totalCommits) ? { totalCommits: Number(data.project.totalCommits) } : {}),
+        ...(Number.isFinite(data.project.activeContributors) ? { activeContributors: Number(data.project.activeContributors) } : {}),
+        ...(Number.isFinite(data.project.fileCount) ? { fileCount: Number(data.project.fileCount) } : {}),
+        ...(data.project.languages && typeof data.project.languages === "object" ? { languages: data.project.languages } : {}),
         githubConnected: true,
         telemetryConnected: false,
         webhookConfigured: Boolean(data.project.webhookConfigured),
@@ -518,12 +470,19 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
         updatedAt: now,
       };
 
-      // Firestore receives a sanitized object; optional fields are omitted
+      // Sync enriched memoryEntries to server project record
       try {
-        await setDoc(projectRef, sanitizeFirestoreData(newProject));
-      } catch (fsErr) {
-        console.warn("Could not save completed project to Firestore, using local cache:", fsErr);
-      }
+        await fetch(`/api/projects/${encodeURIComponent(projectId)}`, {
+          method: "PATCH",
+          credentials: "include",
+          headers: await authenticatedHeaders(),
+          body: JSON.stringify(sanitizeProjectData({
+            memoryEntries: nextMemoryEntries,
+            events: nextEvents,
+            insights: nextInsights,
+          })),
+        });
+      } catch {}
 
       // Persist in localStorage so project survives reload
       try {
@@ -548,17 +507,6 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
       return newProject;
     } catch (err: any) {
       console.error("Connect repository error:", err);
-      // Keep a diagnosable failed state rather than leaving a project stuck as pending.
-      try {
-        await updateDoc(projectRef, sanitizeFirestoreData({
-          githubConnected: false,
-          analysisStatus: "failed",
-          analysisError: err?.message || "Repository connection failed.",
-          updatedAt: new Date().toISOString(),
-        }));
-      } catch {
-        // The provisional document may not have been created
-      }
       throw err;
     } finally {
       setIsAnalyzing(false);
@@ -610,10 +558,15 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
     };
 
     try {
-      try {
-        await setDoc(doc(db, "projects", projectId), sanitizeFirestoreData(newProject));
-      } catch (fsErr) {
-        console.warn("Could not write project to Firestore, caching locally:", fsErr);
+      const res = await fetch("/api/projects", {
+        method: "POST",
+        credentials: "include",
+        headers: await authenticatedHeaders(),
+        body: JSON.stringify(sanitizeProjectData(newProject)),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody?.error || `Failed to create project (${res.status})`);
       }
 
       try {
@@ -627,66 +580,70 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
       setCurrentProject(newProject);
       return newProject;
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `projects/${projectId}`);
+      console.error("Failed to create project:", error);
+      throw error;
     }
   };
 
   // Update current project
   const updateCurrentProject = async (data: Partial<Project>) => {
     if (!user || !currentProject) return;
+    const projectId = currentProject.id;
     const now = new Date().toISOString();
     const updated = { ...data, updatedAt: now };
 
-    try {
-      try {
-        await updateDoc(doc(db, "projects", currentProject.id), sanitizeFirestoreData(updated));
-      } catch (fsErr) {
-        console.warn("Could not update project in Firestore, updating locally:", fsErr);
-      }
-
-      setCurrentProject((prev) => (prev ? { ...prev, ...updated } : null));
-      setProjects((prev) => prev.map((p) => (p.id === currentProject.id ? { ...p, ...updated } : p)));
-
-      try {
-        const cachedStr = localStorage.getItem(`after.cached_projects.${user.uid}`);
-        if (cachedStr) {
-          const cached = JSON.parse(cachedStr);
-          const idx = cached.findIndex((p: Project) => p.id === currentProject.id);
-          if (idx >= 0) {
-            cached[idx] = { ...cached[idx], ...updated };
-            localStorage.setItem(`after.cached_projects.${user.uid}`, JSON.stringify(cached));
-          }
-        }
-      } catch {}
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `projects/${currentProject.id}`);
+    const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: "PATCH",
+      credentials: "include",
+      headers: await authenticatedHeaders(),
+      body: JSON.stringify(sanitizeProjectData(updated)),
+    });
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(errBody?.error || `Failed to update project (${res.status})`);
     }
+
+    setCurrentProject((prev) => (prev && prev.id === projectId ? { ...prev, ...updated } : prev));
+    setProjects((prev) => prev.map((p) => (p.id === projectId ? { ...p, ...updated } : p)));
+
+    try {
+      const cachedStr = localStorage.getItem(`after.cached_projects.${user.uid}`);
+      if (cachedStr) {
+        const cached = JSON.parse(cachedStr);
+        const idx = cached.findIndex((p: Project) => p.id === projectId);
+        if (idx >= 0) {
+          cached[idx] = { ...cached[idx], ...updated };
+          localStorage.setItem(`after.cached_projects.${user.uid}`, JSON.stringify(cached));
+        }
+      }
+    } catch {}
   };
 
   // Delete current project
   const deleteCurrentProject = async () => {
     if (!user || !currentProject) return;
     const projectId = currentProject.id;
-    try {
-      try {
-        await deleteDoc(doc(db, "projects", projectId));
-      } catch (fsErr) {
-        console.warn("Could not delete project in Firestore, deleting locally:", fsErr);
-      }
 
-      setCurrentProject(null);
-      setProjects((prev) => prev.filter((p) => p.id !== projectId));
-
-      try {
-        const cachedStr = localStorage.getItem(`after.cached_projects.${user.uid}`);
-        if (cachedStr) {
-          const cached = JSON.parse(cachedStr).filter((p: Project) => p.id !== projectId);
-          localStorage.setItem(`after.cached_projects.${user.uid}`, JSON.stringify(cached));
-        }
-      } catch {}
-    } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `projects/${projectId}`);
+    const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: "DELETE",
+      credentials: "include",
+      headers: await authenticatedHeaders(),
+    });
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(errBody?.error || `Failed to delete project (${res.status})`);
     }
+
+    setCurrentProject(null);
+    setProjects((prev) => prev.filter((p) => p.id !== projectId));
+
+    try {
+      const cachedStr = localStorage.getItem(`after.cached_projects.${user.uid}`);
+      if (cachedStr) {
+        const cached = JSON.parse(cachedStr).filter((p: Project) => p.id !== projectId);
+        localStorage.setItem(`after.cached_projects.${user.uid}`, JSON.stringify(cached));
+      }
+    } catch {}
   };
 
   // Add event
@@ -700,16 +657,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
       ownerId: user.uid,
     } as any;
     const nextEvents = [fullEvent, ...(currentProject.events || [])];
-    try {
-      await updateDoc(doc(db, "projects", currentProject.id), sanitizeFirestoreData({
-        events: nextEvents,
-        updatedAt: new Date().toISOString(),
-      }));
-    } catch (fsErr) {
-      console.warn("Could not save event to Firestore:", fsErr);
-    }
-    const updatedEvents = { ...currentProject, events: nextEvents, updatedAt: new Date().toISOString() };
-    setCurrentProject(updatedEvents);
+    await updateCurrentProject({ events: nextEvents });
     setEvents(nextEvents);
   };
 
@@ -727,16 +675,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
       ownerId: user.uid,
     } as any;
     const nextInsights = [fullInsight, ...(currentProject.insights || [])];
-    try {
-      await updateDoc(doc(db, "projects", currentProject.id), sanitizeFirestoreData({
-        insights: nextInsights,
-        updatedAt: new Date().toISOString(),
-      }));
-    } catch (fsErr) {
-      console.warn("Could not save insight to Firestore:", fsErr);
-    }
-    const updatedInsights = { ...currentProject, insights: nextInsights, updatedAt: new Date().toISOString() };
-    setCurrentProject(updatedInsights);
+    await updateCurrentProject({ insights: nextInsights });
     setInsights(nextInsights);
   };
 
@@ -755,16 +694,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
       ownerId: user.uid,
     } as any;
     const nextExperiments = [fullExp, ...(currentProject.experiments || [])];
-    try {
-      await updateDoc(doc(db, "projects", currentProject.id), sanitizeFirestoreData({
-        experiments: nextExperiments,
-        updatedAt: new Date().toISOString(),
-      }));
-    } catch (fsErr) {
-      console.warn("Could not save experiment to Firestore:", fsErr);
-    }
-    const updatedExp = { ...currentProject, experiments: nextExperiments, updatedAt: new Date().toISOString() };
-    setCurrentProject(updatedExp);
+    await updateCurrentProject({ experiments: nextExperiments });
     setExperiments(nextExperiments);
   };
 
@@ -774,32 +704,28 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
     const nextExperiments = (currentProject.experiments || []).map((experiment) =>
       experiment.id === id ? { ...experiment, status, updatedAt: new Date().toISOString() } : experiment
     );
-    try {
-      await updateDoc(doc(db, "projects", currentProject.id), sanitizeFirestoreData({
-        experiments: nextExperiments,
-        updatedAt: new Date().toISOString(),
-      }));
-    } catch (fsErr) {
-      console.warn("Could not update experiment status in Firestore:", fsErr);
-    }
-    const updatedExp = { ...currentProject, experiments: nextExperiments, updatedAt: new Date().toISOString() };
-    setCurrentProject(updatedExp);
+    await updateCurrentProject({ experiments: nextExperiments });
     setExperiments(nextExperiments);
   };
 
-  // Re-run repository analysis & forensic AI scan
+  // Re-run repository analysis & forensic AI scan atomically
   const refreshAnalysis = async () => {
     if (!currentProject || !user) return;
     setIsAnalyzing(true);
     setScanStage("repository");
+    const now = new Date().toISOString();
 
     try {
+      const batchUpdate: Partial<Project> = {};
+      const collectedInsights: ProjectInsight[] = [];
+
       if (currentProject.repository && currentProject.repository.includes("/")) {
         const res = await fetch("/api/projects/analyze-repository", {
           method: "POST",
           credentials: "include",
           headers: await authenticatedHeaders({}, true),
           body: JSON.stringify({
+            projectId: currentProject.id,
             repository: currentProject.repository,
             branch: currentProject.branch,
           }),
@@ -822,27 +748,79 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
         }
         setScanStage("architecture");
 
-        if (data.graphNodes && data.graphNodes.length > 0) {
-          await updateCurrentProject({
-            graphNodes: data.graphNodes,
-            graphEdges: data.graphEdges || [],
-            framework: data.project.framework,
-            language: data.project.language,
-            stars: data.project.stars,
-            openIssues: data.project.openIssues,
-          });
-          setGraphNodes(data.graphNodes);
-          setGraphEdges(data.graphEdges || []);
+        if (Array.isArray(data.graphNodes) && data.graphNodes.length > 0) {
+          batchUpdate.graphNodes = data.graphNodes;
+          batchUpdate.graphEdges = Array.isArray(data.graphEdges) ? data.graphEdges : [];
+        }
+        if (data.project && typeof data.project === "object") {
+          batchUpdate.framework = data.project.framework;
+          batchUpdate.language = data.project.language;
+          batchUpdate.stars = data.project.stars;
+          batchUpdate.openIssues = data.project.openIssues;
+          if (Number.isFinite(data.project.linesOfCode)) batchUpdate.linesOfCode = Number(data.project.linesOfCode);
+          if (Number.isFinite(data.project.totalCommits)) batchUpdate.totalCommits = Number(data.project.totalCommits);
+          if (Number.isFinite(data.project.activeContributors)) batchUpdate.activeContributors = Number(data.project.activeContributors);
+          if (Number.isFinite(data.project.fileCount)) batchUpdate.fileCount = Number(data.project.fileCount);
+          if (data.project.languages && typeof data.project.languages === "object") {
+            batchUpdate.languages = data.project.languages;
+          }
         }
 
-        for (const ins of data.insights || []) {
-          await addInsight(ins);
+        const repoEvents: ProjectEvent[] = (Array.isArray(data.events) ? data.events : [])
+          .filter((ev: any) => ev && typeof ev === "object" && typeof ev.id === "string" && typeof ev.event === "string")
+          .map((ev: any) => ({
+            ...ev,
+            projectId: currentProject.id,
+            actor: typeof ev.actor === "string" ? ev.actor : "Unknown",
+            timestamp: typeof ev.timestamp === "string" ? ev.timestamp : now,
+            affectedComponents: Array.isArray(ev.affectedComponents) ? ev.affectedComponents.filter((v: unknown) => typeof v === "string") : [],
+            reason: typeof ev.reason === "string" ? ev.reason : ev.event,
+          }));
+        if (repoEvents.length > 0) {
+          batchUpdate.events = repoEvents;
+        }
+
+        const repoMemories: SoftwareMemoryEntry[] = (Array.isArray(data.memoryEntries) ? data.memoryEntries : [])
+          .filter((entry: any) => entry && typeof entry === "object")
+          .map((entry: any, idx: number) => ({
+            ...entry,
+            id: typeof entry.id === "string" && entry.id ? entry.id : `memory_${idx}`,
+            projectId: currentProject.id,
+            type: ["commit", "pull_request", "issue", "release", "decision", "dependency", "insight"].includes(entry.type)
+              ? entry.type
+              : "insight",
+            title: typeof entry.title === "string" ? entry.title : "Untitled observation",
+            summary: typeof entry.summary === "string" ? entry.summary : "",
+            status: entry.status === "INFERRED" || entry.status === "UNKNOWN" ? entry.status : "KNOWN",
+            evidence: Array.isArray(entry.evidence) ? entry.evidence.filter((v: unknown) => typeof v === "string") : [],
+            createdAt: typeof entry.createdAt === "string" ? entry.createdAt : now,
+            observedAt: typeof entry.observedAt === "string" ? entry.observedAt : now,
+          }));
+
+        if (repoEvents.length > 0) {
+          repoMemories.push(...buildCommitMemoryEntries(repoEvents, currentProject.id, repoMemories, now));
+        }
+        if (repoMemories.length > 0) {
+          batchUpdate.memoryEntries = repoMemories;
+        }
+
+        for (const ins of Array.isArray(data.insights) ? data.insights : []) {
+          if (ins && typeof ins.title === "string") {
+            collectedInsights.push({
+              ...ins,
+              id: typeof ins.id === "string" && ins.id ? ins.id : `ins_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+              projectId: currentProject.id,
+              createdAt: typeof ins.createdAt === "string" ? ins.createdAt : now,
+              ownerId: user.uid,
+            });
+          }
         }
       }
 
       setScanStage("insights");
       const aiRes = await fetch("/api/gemini/analyze-insights", {
         method: "POST",
+        credentials: "include",
         headers: await authenticatedHeaders(),
         body: JSON.stringify({
           projectId: currentProject.id,
@@ -857,9 +835,40 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
       }
 
       const aiData = await aiRes.json();
-      for (const ins of aiData.insights || []) {
-        await addInsight(ins);
+      for (const ins of Array.isArray(aiData.insights) ? aiData.insights : []) {
+        if (ins && typeof ins.title === "string") {
+          collectedInsights.push({
+            ...ins,
+            id: typeof ins.id === "string" && ins.id ? ins.id : `ins_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+            projectId: currentProject.id,
+            createdAt: typeof ins.createdAt === "string" ? ins.createdAt : now,
+            ownerId: user.uid,
+          });
+        }
       }
+
+      // Deduplicate newly gathered insights with existing insights by normalized title / id
+      const existingInsights = Array.isArray(currentProject.insights) ? currentProject.insights : [];
+      const seenKeys = new Set<string>();
+      const mergedInsights: ProjectInsight[] = [];
+
+      for (const ins of [...collectedInsights, ...existingInsights]) {
+        const titleKey = String(ins.title || "").trim().toLowerCase();
+        const key = titleKey || String(ins.id || "");
+        if (!key || seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        mergedInsights.push(ins);
+      }
+      batchUpdate.insights = mergedInsights;
+      batchUpdate.analysisStatus = "completed";
+
+      await updateCurrentProject(batchUpdate);
+
+      if (batchUpdate.graphNodes) setGraphNodes(batchUpdate.graphNodes);
+      if (batchUpdate.graphEdges) setGraphEdges(batchUpdate.graphEdges);
+      if (batchUpdate.events) setEvents(batchUpdate.events);
+      if (batchUpdate.memoryEntries) setMemoryEntries(batchUpdate.memoryEntries);
+      if (batchUpdate.insights) setInsights(batchUpdate.insights);
 
       setScanStage("completed");
       setTimeout(() => setScanStage("idle"), 1000);

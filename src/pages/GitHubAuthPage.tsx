@@ -151,7 +151,7 @@ export function GitHubAuthPage({ onBackToLanding, onComplete }: GitHubAuthPagePr
           <button
             type="button"
             onClick={onBackToLanding}
-            className="inline-flex items-center space-x-1.5 text-xs text-zinc-400 hover:text-white transition-colors cursor-pointer px-3 py-1.5 rounded-lg border border-zinc-800/80 bg-zinc-900/60 hover:bg-zinc-850"
+            className="inline-flex items-center space-x-1.5 text-xs text-zinc-400 hover:text-white transition-colors cursor-pointer px-3 py-1.5 rounded-lg border border-zinc-800/80 bg-zinc-900/60 hover:bg-zinc-800"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>{isPt ? "Voltar ao início" : "Back to home"}</span>
@@ -175,7 +175,7 @@ export function GitHubAuthPage({ onBackToLanding, onComplete }: GitHubAuthPagePr
                 <div className="absolute top-0 left-0 right-0 h-[1.5px] bg-gradient-to-r from-transparent via-white/50 to-transparent" />
 
                 {/* Top Profile Lockup */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-6 border-b border-zinc-850 gap-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-6 border-b border-zinc-800 gap-4">
                   <div className="flex items-center space-x-3.5">
                     <img
                       src={user?.avatar_url || user?.photoURL}
@@ -188,7 +188,7 @@ export function GitHubAuthPage({ onBackToLanding, onComplete }: GitHubAuthPagePr
                         <span className="font-semibold text-white text-base">{user?.name || user?.login}</span>
                         <span className="text-xs font-mono text-zinc-400">@{user?.login}</span>
                       </div>
-                      <div className="text-xs text-emerald-400 font-mono flex items-center space-x-1.5 mt-0.5">
+                      <div className="text-xs text-emerald-400 font-mono flex items-center space-x-1.5 mt-0.5 tabular-nums">
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                         <span>{isPt ? "GitHub Conectado" : "GitHub Connected"}</span>
                         <span className="text-zinc-600">·</span>
@@ -200,7 +200,7 @@ export function GitHubAuthPage({ onBackToLanding, onComplete }: GitHubAuthPagePr
                   <button
                     type="button"
                     onClick={() => void signOut()}
-                    className="inline-flex items-center space-x-1.5 text-xs text-zinc-400 hover:text-red-300 transition-colors px-3 py-1.5 rounded-lg border border-zinc-850 hover:bg-zinc-900 cursor-pointer self-start sm:self-auto"
+                    className="inline-flex items-center space-x-1.5 text-xs text-zinc-400 hover:text-red-300 transition-colors px-3 py-1.5 rounded-lg border border-zinc-800 hover:bg-zinc-900 cursor-pointer self-start sm:self-auto whitespace-nowrap shrink-0"
                     title={isPt ? "Trocar de conta" : "Switch account"}
                   >
                     <LogOut className="w-3.5 h-3.5" />
@@ -303,7 +303,7 @@ export function GitHubAuthPage({ onBackToLanding, onComplete }: GitHubAuthPagePr
                           className={`group relative p-4 rounded-2xl border transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
                             isSelected
                               ? "bg-zinc-900 border-white/60 shadow-lg"
-                              : "bg-zinc-900/50 border-zinc-850 hover:bg-zinc-900/90 hover:border-zinc-700"
+                              : "bg-zinc-900/50 border-zinc-800 hover:bg-zinc-900/90 hover:border-zinc-700"
                           }`}
                         >
                           <div className="min-w-0 flex-1">
@@ -374,9 +374,10 @@ export function GitHubAuthPage({ onBackToLanding, onComplete }: GitHubAuthPagePr
 
                 {/* Analysis Stage Overlay */}
                 {isAnalyzing && (
-                  <div className="mt-5 p-4 rounded-2xl bg-zinc-900 border border-white/20 text-center animate-pulse">
-                    <div className="text-xs font-mono text-emerald-400 uppercase tracking-wider mb-1">
-                      {isPt ? "Análise de Arquitetura em Andamento" : "Architecture Analysis in Progress"}
+                  <div className="mt-5 p-4 rounded-2xl bg-zinc-900 border border-white/20 text-center space-y-1.5">
+                    <div className="inline-flex items-center justify-center gap-2 text-xs font-mono text-emerald-400 uppercase tracking-wider">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>{isPt ? "Análise de Arquitetura em Andamento" : "Architecture Analysis in Progress"}</span>
                     </div>
                     <div className="text-sm font-semibold text-white">
                       {scanStage === "architecture"
@@ -395,7 +396,7 @@ export function GitHubAuthPage({ onBackToLanding, onComplete }: GitHubAuthPagePr
       </main>
 
       {/* Footer Minimal */}
-      <footer className="relative z-10 w-full max-w-7xl mx-auto px-6 h-12 flex items-center justify-between text-[11px] font-mono text-zinc-500 border-t border-zinc-850/40">
+      <footer className="relative z-10 w-full max-w-7xl mx-auto px-6 h-12 flex items-center justify-between text-[11px] font-mono text-zinc-500 border-t border-zinc-800/40">
         <div>AFTER · Software Evolution Platform</div>
         <div>{isPt ? "Software que não envelhece sozinho." : "Software that doesn't age alone."}</div>
       </footer>

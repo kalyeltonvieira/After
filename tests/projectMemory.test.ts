@@ -1,15 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildCommitMemoryEntries, sanitizeFirestoreData } from "../src/lib/firestoreSanitize.js";
+import { buildCommitMemoryEntries, sanitizeProjectData } from "../src/lib/projectMemory.js";
 
-test("sanitizeFirestoreData removes nested undefined without mutating input", () => {
+test("sanitizeProjectData removes nested undefined without mutating input", () => {
   const original = {
     keep: "value",
     missing: undefined,
     nested: { present: 1, absent: undefined },
     list: [1, undefined, null, { absent: undefined, present: true }],
   };
-  const cleaned = sanitizeFirestoreData(original);
+  const cleaned = sanitizeProjectData(original);
   assert.deepEqual(cleaned, {
     keep: "value",
     nested: { present: 1 },
@@ -19,11 +19,11 @@ test("sanitizeFirestoreData removes nested undefined without mutating input", ()
   assert.equal("absent" in original.nested, true);
 });
 
-test("sanitizeFirestoreData preserves Date, null, and special instances", () => {
+test("sanitizeProjectData preserves Date, null, and special instances", () => {
   class Marker { value = 1; }
   const date = new Date("2026-01-01T00:00:00.000Z");
   const marker = new Marker();
-  const cleaned = sanitizeFirestoreData({ date, marker, empty: null });
+  const cleaned = sanitizeProjectData({ date, marker, empty: null });
   assert.equal(cleaned.date, date);
   assert.equal(cleaned.marker, marker);
   assert.equal(cleaned.empty, null);

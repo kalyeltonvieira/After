@@ -1,20 +1,22 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { authenticatedHeaders } from "../lib/api";
 import {
-  Network,
-  HelpCircle,
   Layers,
   ArrowRight,
-  Filter,
-  CheckCircle2,
-  AlertCircle,
   Sparkles,
   Info,
-  FileCode,
-  FolderGit2,
   ZoomIn,
   ZoomOut,
   Focus,
+  FileText,
+  Blocks,
+  Zap,
+  Database,
+  Package,
+  Settings,
+  FlaskConical,
+  Code2,
+  CircleDot,
 } from "lucide-react";
 import { useProject } from "../context/ProjectContext";
 import { useLanguage } from "../context/LanguageContext";
@@ -34,6 +36,7 @@ export function ProductGraphPage() {
     isAnalyzing,
   } = useProject();
   const { t, language } = useLanguage();
+  const isPt = language === "pt";
   const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null);
   const [filterLayer, setFilterLayer] = useState<string>("all");
   const [impactLoading, setImpactLoading] = useState(false);
@@ -48,17 +51,6 @@ export function ProductGraphPage() {
       setSelectedNode(null);
     }
   }, [graphNodes]);
-
-  if (!currentProject) {
-    return (
-      <div className="p-8 max-w-4xl mx-auto">
-        <EmptyState
-          title={t("empty_no_project_title")}
-          description={t("empty_no_project_desc")}
-        />
-      </div>
-    );
-  }
 
   const filteredNodes = useMemo(() => {
     const list = graphNodes.filter((node) => {
@@ -80,26 +72,38 @@ export function ProductGraphPage() {
     });
   }, [graphNodes, filterLayer]);
 
-  const getNodeIcon = (type: NodeType) => {
+  if (!currentProject) {
+    return (
+      <div className="p-8 max-w-4xl mx-auto">
+        <EmptyState
+          title={t("empty_no_project_title")}
+          description={t("empty_no_project_desc")}
+        />
+      </div>
+    );
+  }
+
+  const renderNodeIcon = (type: NodeType) => {
+    const cls = "w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0";
     switch (type) {
       case "page":
-        return "📄";
+        return <FileText className={cls} />;
       case "component":
-        return "🧩";
+        return <Blocks className={cls} />;
       case "api":
-        return "⚡";
+        return <Zap className={cls} />;
       case "database":
-        return "🗄️";
+        return <Database className={cls} />;
       case "dependency":
-        return "📦";
+        return <Package className={cls} />;
       case "config":
-        return "⚙️";
+        return <Settings className={cls} />;
       case "experiment":
-        return "🧪";
+        return <FlaskConical className={cls} />;
       case "function":
-        return "ƒ";
+        return <Code2 className={cls} />;
       default:
-        return "🔹";
+        return <CircleDot className={cls} />;
     }
   };
 
@@ -115,13 +119,25 @@ export function ProductGraphPage() {
     if (!selectedNode || !currentProject) return;
     setImpactLoading(true);
     try {
-      const res = await fetch("/api/projects/impact", { method: "POST", headers: await authenticatedHeaders(), body: JSON.stringify({ projectId: currentProject.id, nodeId: selectedNode.id }) });
-      if (!res.ok) throw new Error("Impact analysis failed");
+      const res = await fetch("/api/projects/impact", {
+        method: "POST",
+        credentials: "include",
+        headers: await authenticatedHeaders({}, true),
+        body: JSON.stringify({ projectId: currentProject.id, nodeId: selectedNode.id }),
+      });
+      if (!res.ok) throw new Error(isPt ? "Falha na análise de impacto" : "Impact analysis failed");
       setImpactResult(await res.json());
     } catch {
-      setImpactResult({ error: "No impact evidence is available for this node." });
-    } finally { setImpactLoading(false); }
+      setImpactResult({
+        error: isPt
+          ? "Nenhuma evidência de impacto disponível para este nó."
+          : "No impact evidence is available for this node.",
+      });
+    } finally {
+      setImpactLoading(false);
+    }
   };
+
   const graphNeighborhood = selectedNode
     ? new Set([
         selectedNode.id,
@@ -154,24 +170,23 @@ export function ProductGraphPage() {
     ])
   );
 
-
   return (
     <div className="p-6 sm:p-8 max-w-7xl mx-auto space-y-6">
       {/* Top Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-zinc-200/70 dark:border-zinc-850">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-zinc-200/70 dark:border-zinc-800">
         <div>
-          <div className="flex items-center space-x-2 text-xs text-zinc-400 font-mono mb-1">
-            <span>{language === "pt" ? "MAPA DE TOPOLOGIA" : "TOPOLOGY MAP"}</span>
-            <span>•</span>
+          <div className="flex items-center space-x-2 text-xs text-zinc-500 dark:text-zinc-400 font-mono mb-1.5">
+            <span>{isPt ? "MAPA DE TOPOLOGIA" : "TOPOLOGY MAP"}</span>
+            <span>·</span>
             <span>{currentProject.name}</span>
-            <span>•</span>
+            <span>·</span>
             <span>{currentProject.repository}</span>
           </div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
-            {language === "pt" ? "Grafo de Arquitetura do Produto" : "Product Architecture Graph"}
+          <h1 className="text-2xl sm:text-3xl font-semibold tracking-[-0.03em] text-zinc-950 dark:text-zinc-50">
+            {isPt ? "Grafo de Arquitetura do Produto" : "Product Architecture Graph"}
           </h1>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-            {language === "pt"
+          <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1.5">
+            {isPt
               ? "Topologia visual mapeando entidades de código real, dependências e relacionamentos de racional. Clique em qualquer nó para inspecionar 'Por quê?'."
               : 'Visual topology mapping real code entities, dependencies, and rationale relationships. Click any node to inspect "Why?".'}
           </p>
@@ -179,23 +194,23 @@ export function ProductGraphPage() {
 
         {/* Filter controls */}
         {graphNodes.length > 0 && (
-          <div className="flex items-center space-x-1.5 overflow-x-auto pb-1 sm:pb-0">
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200/70 dark:border-zinc-800 overflow-x-auto">
             {[
-              { id: "all", label: language === "pt" ? "Todas as Camadas" : "All Layers" },
+              { id: "all", label: isPt ? "Todas as Camadas" : "All Layers" },
               { id: "frontend", label: "Frontend" },
-              { id: "backend", label: language === "pt" ? "Backend & Lógica" : "Backend & Logic" },
-              { id: "config", label: language === "pt" ? "Configurações" : "Config" },
-              { id: "external", label: language === "pt" ? "Dependências" : "Dependencies" },
-              { id: "experiments", label: language === "pt" ? "Experimentos" : "Experiments" },
+              { id: "backend", label: isPt ? "Backend & Lógica" : "Backend & Logic" },
+              { id: "config", label: isPt ? "Configurações" : "Config" },
+              { id: "external", label: isPt ? "Dependências" : "Dependencies" },
+              { id: "experiments", label: isPt ? "Experimentos" : "Experiments" },
             ].map((tab) => (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => setFilterLayer(tab.id)}
-                className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   filterLayer === tab.id
-                    ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                    : "text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    ? "bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-xs font-semibold"
+                    : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"
                 }`}
               >
                 {tab.label}
@@ -211,10 +226,10 @@ export function ProductGraphPage() {
             <Layers className="w-6 h-6" />
           </div>
           <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-            {language === "pt" ? "Nenhuma topologia mapeada ainda" : "No architecture topology mapped yet"}
+            {isPt ? "Nenhuma topologia mapeada ainda" : "No architecture topology mapped yet"}
           </h3>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-md mx-auto leading-relaxed">
-            {language === "pt"
+            {isPt
               ? "Conecte um repositório GitHub para descobrir e mapear automaticamente páginas, componentes de UI, rotas de backend, configurações e pacotes externos sem dados falsos."
               : "Connect a GitHub repository to automatically discover and map pages, UI components, backend routes, configurations, and external packages without synthetic placeholders."}
           </p>
@@ -225,408 +240,440 @@ export function ProductGraphPage() {
             className="inline-flex items-center space-x-2 px-4 py-2.5 rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 text-xs font-medium hover:opacity-90 transition-opacity cursor-pointer shadow-xs disabled:opacity-50"
           >
             <Sparkles className={`w-3.5 h-3.5 ${isAnalyzing ? "animate-spin" : ""}`} />
-            <span>{isAnalyzing ? (language === "pt" ? "Mapeando Arquitetura..." : "Mapping Architecture...") : (language === "pt" ? "Mapear Topologia Agora" : "Map Architecture Topology")}</span>
+            <span>{isAnalyzing ? (isPt ? "Mapeando Arquitetura..." : "Mapping Architecture...") : (isPt ? "Mapear Topologia Agora" : "Map Architecture Topology")}</span>
           </button>
         </div>
       ) : (
         /* Main interactive area: Graph canvas + inspector */
         <div className="space-y-6">
-                        <section className="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900/40 overflow-hidden">
-                <div className="px-4 py-3 border-b border-zinc-100 dark:border-zinc-800 flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-[10px] uppercase tracking-wider font-semibold text-zinc-400 font-mono">
-                      LIVE SOFTWARE GRAPH
-                    </div>
-                    <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                      {focusGraph && selectedNode
-                        ? `Focused on ${selectedNode.label} and its recorded neighborhood`
-                        : `${visibleGraphNodes.length} mapped nodes · ${graphEdges.length} recorded relationships`}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setFocusGraph((value) => !value)}
-                      disabled={!selectedNode}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[10px] font-medium cursor-pointer disabled:opacity-40 ${focusGraph ? "bg-zinc-900 text-white border-zinc-900 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-100" : "border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300"}`}
-                    >
-                      <Focus className="w-3 h-3" />
-                      {focusGraph ? "Full graph" : "Focus"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setGraphZoom((value) => Math.max(0.55, Number((value - 0.1).toFixed(2))))}
-                      className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                      title="Zoom out"
-                    >
-                      <ZoomOut className="w-3.5 h-3.5" />
-                    </button>
-                    <span className="w-12 text-center text-[10px] font-mono text-zinc-400">
-                      {Math.round(graphZoom * 100)}%
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setGraphZoom((value) => Math.min(1.5, Number((value + 0.1).toFixed(2))))}
-                      className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                      title="Zoom in"
-                    >
-                      <ZoomIn className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+          <section className="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900/40 overflow-hidden">
+            <div className="px-4 py-3 border-b border-zinc-100 dark:border-zinc-800 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-[10px] uppercase tracking-wider font-semibold text-zinc-400 font-mono">
+                  {isPt ? "GRAFO DE SOFTWARE AO VIVO" : "LIVE SOFTWARE GRAPH"}
                 </div>
+                <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 tabular-nums">
+                  {focusGraph && selectedNode
+                    ? isPt
+                      ? `Focado em ${selectedNode.label} e vizinhança registrada`
+                      : `Focused on ${selectedNode.label} and its recorded neighborhood`
+                    : isPt
+                      ? `${visibleGraphNodes.length} nós mapeados · ${graphEdges.length} relacionamentos registrados`
+                      : `${visibleGraphNodes.length} mapped nodes · ${graphEdges.length} recorded relationships`}
+                </div>
+              </div>
 
-                <div className="overflow-auto max-h-[650px] bg-zinc-50/40 dark:bg-zinc-950/30 p-4">
-                  <div
-                    className="origin-top-left"
-                    style={{
-                      width: graphCanvasWidth * graphZoom,
-                      minHeight: graphCanvasHeight * graphZoom,
-                    }}
-                  >
-                    <svg
-                      width={graphCanvasWidth * graphZoom}
-                      height={graphCanvasHeight * graphZoom}
-                      viewBox={`0 0 ${graphCanvasWidth} ${graphCanvasHeight}`}
-                      className="overflow-visible"
-                    >
-                      {graphEdges.map((edge, index) => {
-                        const from = graphPositions.get(edge.from);
-                        const to = graphPositions.get(edge.to);
-                        if (!from || !to) return null;
-                        const highlighted = selectedNode
-                          ? edge.from === selectedNode.id || edge.to === selectedNode.id
-                          : false;
-                        if (!from || !to) return null;
-                        return (
-                          <line
-                            key={`edge_${index}`}
-                            x1={from.x}
-                            y1={from.y}
-                            x2={to.x}
-                            y2={to.y}
-                            stroke="currentColor"
-                            strokeOpacity={highlighted ? 0.65 : 0.14}
-                            strokeWidth={highlighted ? 2 : 1}
-                          />
-                        );
-                      })}
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setFocusGraph((value) => !value)}
+                  disabled={!selectedNode}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[10px] font-medium cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0 ${focusGraph ? "bg-zinc-900 text-white border-zinc-900 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-100" : "border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300"}`}
+                >
+                  <Focus className="w-3 h-3" />
+                  {focusGraph ? (isPt ? "Grafo completo" : "Full graph") : (isPt ? "Foco" : "Focus")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGraphZoom((value) => Math.max(0.55, Number((value - 0.1).toFixed(2))))}
+                  className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                  title={isPt ? "Diminuir zoom" : "Zoom out"}
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <span className="w-12 text-center text-[10px] font-mono text-zinc-400 tabular-nums">
+                  {Math.round(graphZoom * 100)}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setGraphZoom((value) => Math.min(1.5, Number((value + 0.1).toFixed(2))))}
+                  className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                  title={isPt ? "Aumentar zoom" : "Zoom in"}
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
 
-                      {visibleGraphNodes.map((node) => {
-                        const pos = graphPositions.get(node.id) || { x: 40, y: 45 };
-                        const selected = selectedNode?.id === node.id;
-                        const connected = selectedNode
-                          ? node.id === selectedNode.id ||
-                            graphEdges.some(
-                              (edge) =>
-                                (edge.from === selectedNode.id && edge.to === node.id) ||
-                                (edge.to === selectedNode.id && edge.from === node.id)
-                            )
-                          : true;
-                        return (
-                          <g
-                            key={`svg_${node.id}`}
-                            transform={`translate(${pos.x} ${pos.y})`}
-                            onClick={() => setSelectedNode(node)}
-                            className="cursor-pointer"
-                            opacity={connected ? 1 : 0.28}
+            <div className="overflow-auto max-h-[650px] bg-zinc-50/40 dark:bg-zinc-950/30 p-4">
+              <div
+                className="origin-top-left"
+                style={{
+                  width: graphCanvasWidth * graphZoom,
+                  minHeight: graphCanvasHeight * graphZoom,
+                }}
+              >
+                <svg
+                  width={graphCanvasWidth * graphZoom}
+                  height={graphCanvasHeight * graphZoom}
+                  viewBox={`0 0 ${graphCanvasWidth} ${graphCanvasHeight}`}
+                  className="overflow-visible"
+                >
+                  {graphEdges.map((edge, index) => {
+                    const from = graphPositions.get(edge.from);
+                    const to = graphPositions.get(edge.to);
+                    if (!from || !to) return null;
+                    const highlighted = selectedNode
+                      ? edge.from === selectedNode.id || edge.to === selectedNode.id
+                      : false;
+                    return (
+                      <line
+                        key={`edge_${index}`}
+                        x1={from.x}
+                        y1={from.y}
+                        x2={to.x}
+                        y2={to.y}
+                        stroke="currentColor"
+                        strokeOpacity={highlighted ? 0.65 : 0.14}
+                        strokeWidth={highlighted ? 2 : 1}
+                      />
+                    );
+                  })}
+
+                  {visibleGraphNodes.map((node) => {
+                    const pos = graphPositions.get(node.id) || { x: 40, y: 45 };
+                    const selected = selectedNode?.id === node.id;
+                    const connected = selectedNode
+                      ? node.id === selectedNode.id ||
+                        graphEdges.some(
+                          (edge) =>
+                            (edge.from === selectedNode.id && edge.to === node.id) ||
+                            (edge.to === selectedNode.id && edge.from === node.id)
+                        )
+                      : true;
+                    return (
+                      <g
+                        key={`svg_${node.id}`}
+                        transform={`translate(${pos.x} ${pos.y})`}
+                        onClick={() => {
+                          setSelectedNode(node);
+                          setImpactResult(null);
+                        }}
+                        className="cursor-pointer"
+                        opacity={connected ? 1 : 0.28}
+                      >
+                        <circle
+                          r={selected ? 16 : 13}
+                          className="fill-white dark:fill-zinc-900 stroke-zinc-700 dark:stroke-zinc-300"
+                          strokeWidth={selected ? 3 : 1.5}
+                        />
+                        <circle
+                          r="4"
+                          className={
+                            node.status === "warning"
+                              ? "fill-amber-500"
+                              : node.status === "updated"
+                              ? "fill-sky-500"
+                              : "fill-emerald-500"
+                          }
+                        />
+                        <text
+                          x="0"
+                          y="31"
+                          textAnchor="middle"
+                          className="fill-zinc-700 dark:fill-zinc-200 text-[9px] font-medium"
+                        >
+                          {node.label.length > 24 ? `${node.label.slice(0, 23)}…` : node.label}
+                        </text>
+                        {node.filePath && (
+                          <text
+                            x="0"
+                            y="44"
+                            textAnchor="middle"
+                            className="fill-zinc-400 text-[7px] font-mono"
                           >
-                            <circle
-                              r={selected ? 16 : 13}
-                              className="fill-white dark:fill-zinc-900 stroke-zinc-700 dark:stroke-zinc-300"
-                              strokeWidth={selected ? 3 : 1.5}
-                            />
-                            <circle
-                              r="4"
-                              className={
-                                node.status === "warning"
-                                  ? "fill-amber-500"
-                                  : node.status === "updated"
-                                  ? "fill-sky-500"
-                                  : "fill-emerald-500"
-                              }
-                            />
-                            <text
-                              x="0"
-                              y="31"
-                              textAnchor="middle"
-                              className="fill-zinc-700 dark:fill-zinc-200 text-[9px] font-medium"
-                            >
-                              {node.label.length > 24 ? `${node.label.slice(0, 23)}…` : node.label}
-                            </text>
-                            {node.filePath && (
-                              <text
-                                x="0"
-                                y="44"
-                                textAnchor="middle"
-                                className="fill-zinc-400 text-[7px] font-mono"
-                              >
-                                {node.filePath.length > 30 ? `${node.filePath.slice(-29)}…` : node.filePath}
-                              </text>
-                            )}
-                          </g>
-                        );
-                      })}
-                    </svg>
-                  </div>
-                </div>
+                            {node.filePath.length > 30 ? `${node.filePath.slice(-29)}…` : node.filePath}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
+            </div>
           </section>
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             {/* Left 2 Cols: Visual Nodes Matrix */}
-          <div className="lg:col-span-2 rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900/40 p-6 min-h-[480px] flex flex-col justify-between">
-            <div className="flex items-center justify-between text-xs text-zinc-400 font-mono pb-4 border-b border-zinc-100 dark:border-zinc-850">
-              <span>MAPPED NODES ({filteredNodes.length})</span>
-              <span className="flex items-center space-x-1">
-                <Info className="w-3.5 h-3.5" />
-                <span>Select node to trace decisions</span>
-              </span>
+            <div className="lg:col-span-2 rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900/40 p-6 min-h-[480px] flex flex-col justify-between">
+              <div className="flex items-center justify-between text-xs text-zinc-400 font-mono pb-4 border-b border-zinc-100 dark:border-zinc-800">
+                <span className="tabular-nums">
+                  {isPt ? `NÓS MAPEADOS (${filteredNodes.length})` : `MAPPED NODES (${filteredNodes.length})`}
+                </span>
+                <span className="flex items-center space-x-1">
+                  <Info className="w-3.5 h-3.5" />
+                  <span>{isPt ? "Selecione um nó para rastrear decisões" : "Select node to trace decisions"}</span>
+                </span>
+              </div>
+
+              {/* Grid of Interactive Architecture Nodes */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 py-4">
+                {filteredNodes.map((node) => {
+                  const isSelected = selectedNode?.id === node.id;
+                  const outgoing = getOutgoingEdges(node.id);
+
+                  return (
+                    <div
+                      key={`card_${node.id}`}
+                      onClick={() => {
+                        setSelectedNode(node);
+                        setImpactResult(null);
+                      }}
+                      className={`p-4 rounded-xl border transition-all cursor-pointer relative ${
+                        isSelected
+                          ? "border-zinc-900 dark:border-zinc-100 bg-zinc-50 dark:bg-zinc-800/70 shadow-sm ring-1 ring-zinc-900/10 dark:ring-zinc-100/10"
+                          : "border-zinc-200/80 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 bg-white dark:bg-zinc-900/20"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between">
+                        <div className="flex items-center space-x-2">
+                          <div className="w-7 h-7 rounded-lg bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0">
+                            {renderNodeIcon(node.type)}
+                          </div>
+                          <div>
+                            <h4 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate max-w-[160px]">
+                              {node.label}
+                            </h4>
+                            <span className="text-[10px] text-zinc-400 font-mono uppercase">
+                              {node.category}
+                            </span>
+                          </div>
+                        </div>
+                        <StatusBadge
+                          label={node.status}
+                          variant={
+                            node.status === "warning"
+                              ? "warning"
+                              : node.status === "updated"
+                              ? "info"
+                              : "success"
+                          }
+                        />
+                      </div>
+
+                      <p className="mt-2 text-[11px] text-zinc-500 dark:text-zinc-400 line-clamp-2">
+                        {node.description || (isPt ? "Componente real mapeado no repositório." : "Real component mapped from repository.")}
+                      </p>
+
+                      {node.filePath && (
+                        <p className="mt-1 text-[10px] font-mono text-zinc-400 truncate">
+                          {node.filePath}
+                        </p>
+                      )}
+
+                      <div className="mt-3 pt-2 border-t border-zinc-100 dark:border-zinc-800/80 flex items-center justify-between text-[10px] text-zinc-400 font-mono tabular-nums">
+                        <span>{node.changesCount} {isPt ? "alterações registradas" : "recorded changes"}</span>
+                        {outgoing.length > 0 && <span>{outgoing.length} {isPt ? "conexões" : "connections"}</span>}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Graph legend */}
+              <div className="pt-4 border-t border-zinc-100 dark:border-zinc-800 flex flex-wrap items-center gap-4 text-[11px] text-zinc-500 dark:text-zinc-400 font-mono">
+                <span className="flex items-center space-x-1.5">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" />
+                  <span>{isPt ? "Saudável" : "Healthy"}</span>
+                </span>
+                <span className="flex items-center space-x-1.5">
+                  <span className="w-2 h-2 rounded-full bg-amber-500 inline-block" />
+                  <span>{isPt ? "Desvio / Alerta" : "Drift / Warning"}</span>
+                </span>
+                <span className="flex items-center space-x-1.5">
+                  <span className="w-2 h-2 rounded-full bg-sky-500 inline-block" />
+                  <span>{isPt ? "Atualizado" : "Updated"}</span>
+                </span>
+              </div>
             </div>
 
-            {/* Grid of Interactive Architecture Nodes */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 py-4">
-              {filteredNodes.map((node) => {
-                const isSelected = selectedNode?.id === node.id;
-                const outgoing = getOutgoingEdges(node.id);
-
-                return (
-                  <div
-                    key={`card_${node.id}`}
-                    onClick={() => setSelectedNode(node)}
-                    className={`p-4 rounded-xl border transition-all cursor-pointer relative ${
-                      isSelected
-                        ? "border-zinc-900 dark:border-zinc-100 bg-zinc-50 dark:bg-zinc-800/70 shadow-sm ring-1 ring-zinc-900/10 dark:ring-zinc-100/10"
-                        : "border-zinc-200/80 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 bg-white dark:bg-zinc-900/20"
-                    }`}
-                  >
-                    <div className="flex items-start justify-between">
-                      <div className="flex items-center space-x-2">
-                        <span className="text-base">{getNodeIcon(node.type)}</span>
-                        <div>
-                          <h4 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate max-w-[160px]">
-                            {node.label}
-                          </h4>
-                          <span className="text-[10px] text-zinc-400 font-mono uppercase">
-                            {node.category}
-                          </span>
-                        </div>
-                      </div>
-                      <StatusBadge
-                        label={node.status}
-                        variant={
-                          node.status === "warning"
-                            ? "warning"
-                            : node.status === "updated"
-                            ? "info"
-                            : "success"
-                        }
-                      />
+            {/* Right 1 Col: Selected Node Detail & "Why?" Trigger */}
+            <div className="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900/40 p-6 flex flex-col justify-between space-y-6">
+              {selectedNode ? (
+                <>
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between pb-3 border-b border-zinc-100 dark:border-zinc-800">
+                      <span className="text-[11px] font-mono text-zinc-400 uppercase">
+                        {isPt ? "Inspetor Forense de Nó" : "Forensic Node Inspector"}
+                      </span>
+                      <span className="text-xs font-mono px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">
+                        {selectedNode.type}
+                      </span>
                     </div>
 
-                    <p className="mt-2 text-[11px] text-zinc-500 dark:text-zinc-400 line-clamp-2">
-                      {node.description || "Real component mapped from repository."}
-                    </p>
-
-                    {node.filePath && (
-                      <p className="mt-1 text-[10px] font-mono text-zinc-400 truncate">
-                        {node.filePath}
+                    <div>
+                      <h3 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">
+                        {selectedNode.label}
+                      </h3>
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
+                        {selectedNode.description}
                       </p>
+                    </div>
+
+                    {/* Real Code Location Reference */}
+                    {selectedNode.filePath && (
+                      <div className="p-3 rounded-xl bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-100 dark:border-zinc-800 text-xs space-y-1">
+                        <span className="text-[10px] text-zinc-400 font-mono uppercase block">
+                          {isPt ? "Fonte no Repositório" : "Repository Source"}
+                        </span>
+                        <p className="font-mono text-xs text-zinc-800 dark:text-zinc-200 break-all">
+                          {selectedNode.filePath}
+                        </p>
+                      </div>
                     )}
 
-                    <div className="mt-3 pt-2 border-t border-zinc-100 dark:border-zinc-800/80 flex items-center justify-between text-[10px] text-zinc-400 font-mono">
-                      <span>{node.changesCount} recorded changes</span>
-                      {outgoing.length > 0 && <span>{outgoing.length} connections</span>}
+                    {/* Direct Connections / Graph Relationships */}
+                    <div className="space-y-2">
+                      <span className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                        {isPt ? "Relações Arquiteturais" : "Architecture Relationships"}
+                      </span>
+                      <div className="space-y-1.5">
+                        {getOutgoingEdges(selectedNode.id).map((edge, idx) => (
+                          <div
+                            key={idx}
+                            className="text-xs p-2 rounded-lg bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-100 dark:border-zinc-800 flex items-center justify-between gap-2"
+                          >
+                            <span className="text-zinc-500 font-mono text-[11px]">{edge.label}</span>
+                            <span className="font-medium text-zinc-800 dark:text-zinc-200 truncate">
+                              {edge.to}
+                            </span>
+                          </div>
+                        ))}
+
+                        {getIncomingEdges(selectedNode.id).map((edge, idx) => (
+                          <div
+                            key={`in_${idx}`}
+                            className="text-xs p-2 rounded-lg bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-100 dark:border-zinc-800 flex items-center justify-between gap-2"
+                          >
+                            <span className="text-zinc-500 font-mono text-[11px]">
+                              {isPt ? "invocado por" : "invoked by"}
+                            </span>
+                            <span className="font-medium text-zinc-800 dark:text-zinc-200 truncate">
+                              {edge.from}
+                            </span>
+                          </div>
+                        ))}
+
+                        {getOutgoingEdges(selectedNode.id).length === 0 && getIncomingEdges(selectedNode.id).length === 0 && (
+                          <p className="text-[11px] text-zinc-400 italic py-1">
+                            {isPt
+                              ? "Nenhuma dependência direta entre componentes declarada."
+                              : "No direct cross-component dependencies declared."}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="p-3 rounded-xl bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-100 dark:border-zinc-800 text-xs space-y-1">
+                      <span className="text-[11px] text-zinc-400 font-mono block">
+                        {isPt ? "Registro de Evolução" : "Evolution Record"}
+                      </span>
+                      <p className="text-zinc-700 dark:text-zinc-300">
+                        Status: {selectedNode.lastModified || (isPt ? "Observado no repositório" : "Observed in repository")}
+                      </p>
                     </div>
                   </div>
-                );
-              })}
-            </div>
 
-            {/* Graph legend */}
-            <div className="pt-4 border-t border-zinc-100 dark:border-zinc-850 flex flex-wrap items-center gap-4 text-[11px] text-zinc-400 font-mono">
-              <span className="flex items-center space-x-1">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" />
-                <span>Healthy</span>
-              </span>
-              <span className="flex items-center space-x-1">
-                <span className="w-2 h-2 rounded-full bg-amber-500 inline-block" />
-                <span>Drift / Warning</span>
-              </span>
-              <span className="flex items-center space-x-1">
-                <span className="w-2 h-2 rounded-full bg-sky-500 inline-block" />
-                <span>Updated</span>
-              </span>
-            </div>
-          </div>
-
-          {/* Right 1 Col: Selected Node Detail & "Why?" Trigger */}
-          <div className="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900/40 p-6 flex flex-col justify-between space-y-6">
-            {selectedNode ? (
-              <>
-                <div className="space-y-4">
-                  <div className="flex items-center justify-between pb-3 border-b border-zinc-100 dark:border-zinc-850">
-                    <span className="text-[11px] font-mono text-zinc-400 uppercase">
-                      Forensic Node Inspector
-                    </span>
-                    <span className="text-xs font-mono px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">
-                      {selectedNode.type}
-                    </span>
-                  </div>
-
-                  <div>
-                    <h3 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">
-                      {selectedNode.label}
-                    </h3>
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-                      {selectedNode.description}
-                    </p>
-                  </div>
-
-                  {/* Real Code Location Reference */}
-                  {selectedNode.filePath && (
-                    <div className="p-3 rounded-xl bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-100 dark:border-zinc-800 text-xs space-y-1">
-                      <span className="text-[10px] text-zinc-400 font-mono uppercase block">Repository Source</span>
-                      <p className="font-mono text-xs text-zinc-800 dark:text-zinc-200 break-all">
-                        {selectedNode.filePath}
-                      </p>
+                  {impactResult && (
+                    <div className="mb-4 p-3 rounded-xl bg-sky-50 dark:bg-sky-950/20 border border-sky-200 dark:border-sky-900 text-xs space-y-2">
+                      <span className="font-semibold text-sky-900 dark:text-sky-200">
+                        {isPt ? "Evidência de impacto" : "Impact evidence"}
+                      </span>
+                      {impactResult.error ? (
+                        <p className="text-sky-800 dark:text-sky-300">{impactResult.error}</p>
+                      ) : (
+                        <div className="space-y-2 text-sky-800 dark:text-sky-300">
+                          <p className="tabular-nums">
+                            {impactResult.directDependents?.length || 0}{" "}
+                            {isPt ? "dependentes diretos" : "direct dependents"} ·{" "}
+                            {impactResult.transitiveDependents?.length || 0}{" "}
+                            {isPt ? "dependentes transitivos" : "transitive dependents"}.
+                          </p>
+                          {Array.isArray(impactResult.transitiveDependents) && impactResult.transitiveDependents.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {impactResult.transitiveDependents.slice(0, 18).map((item: any) => (
+                                <span key={item.id} className="px-2 py-1 rounded-md bg-white/70 dark:bg-zinc-900/70 border border-sky-200 dark:border-sky-900 text-[10px] font-mono">
+                                  {item.label}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {Array.isArray(impactResult.evidence) && impactResult.evidence.length > 0 && (
+                            <div className="text-[10px] text-sky-700/80 dark:text-sky-300/80">
+                              {isPt ? "Evidência:" : "Evidence:"} {impactResult.evidence.slice(0, 3).join(" · ")}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
 
-                  {/* Direct Connections / Graph Relationships */}
-                  <div className="space-y-2">
-                    <span className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                      Architecture Relationships
-                    </span>
-                    <div className="space-y-1.5">
-                      {getOutgoingEdges(selectedNode.id).map((edge, idx) => (
-                        <div
-                          key={idx}
-                          className="text-xs p-2 rounded-lg bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-100 dark:border-zinc-800 flex items-center justify-between"
-                        >
-                          <span className="text-zinc-500 font-mono text-[11px]">{edge.label}</span>
-                          <span className="font-medium text-zinc-800 dark:text-zinc-200">
-                            {edge.to}
-                          </span>
-                        </div>
-                      ))}
-
-                      {getIncomingEdges(selectedNode.id).map((edge, idx) => (
-                        <div
-                          key={`in_${idx}`}
-                          className="text-xs p-2 rounded-lg bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-100 dark:border-zinc-800 flex items-center justify-between"
-                        >
-                          <span className="text-zinc-500 font-mono text-[11px]">invoked by</span>
-                          <span className="font-medium text-zinc-800 dark:text-zinc-200">
-                            {edge.from}
-                          </span>
-                        </div>
-                      ))}
-
-                      {getOutgoingEdges(selectedNode.id).length === 0 && getIncomingEdges(selectedNode.id).length === 0 && (
-                        <p className="text-[11px] text-zinc-400 italic py-1">
-                          No direct cross-component dependencies declared.
-                        </p>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="p-3 rounded-xl bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-100 dark:border-zinc-800 text-xs space-y-1">
-                    <span className="text-[11px] text-zinc-400 font-mono block">Evolution Record</span>
-                    <p className="text-zinc-700 dark:text-zinc-300">
-                      Status: {selectedNode.lastModified || "Observed in repository"}
+                  {/* Signature "Why does this exist?" Action Button */}
+                  <div className="pt-4 border-t border-zinc-100 dark:border-zinc-800 space-y-2">
+                    <button
+                      type="button"
+                      onClick={inspectImpact}
+                      disabled={impactLoading}
+                      className="w-full py-2.5 px-4 rounded-xl border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 font-medium text-xs hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-all flex items-center justify-center space-x-2 cursor-pointer disabled:opacity-50"
+                    >
+                      <ArrowRight className="w-4 h-4" />
+                      <span>
+                        {impactLoading
+                          ? (isPt ? "Analisando impacto..." : "Analyzing impact...")
+                          : (isPt ? "O que isso afeta?" : "What does this affect?")}
+                      </span>
+                    </button>
+                    <button
+                      id="inspect-node-why-btn"
+                      type="button"
+                      onClick={() => {
+                        setAiContext({
+                          type: selectedNode.filePath ? "file" : "node",
+                          label: selectedNode.filePath || selectedNode.label,
+                          path: selectedNode.filePath,
+                        });
+                        setSelectedNodeForWhy(selectedNode);
+                      }}
+                      className="w-full py-3 px-4 rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 font-medium text-xs hover:opacity-90 transition-all shadow-xs flex items-center justify-center space-x-2 cursor-pointer active:scale-[0.98]"
+                    >
+                      <Sparkles className="w-4 h-4" />
+                      <span>
+                        {isPt
+                          ? "Por que isso existe? (Inspecionar Racional)"
+                          : "Why does this exist? (Inspect Rationale)"}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAiContext({
+                          type: selectedNode.filePath ? "file" : "node",
+                          label: selectedNode.filePath || selectedNode.label,
+                          path: selectedNode.filePath,
+                        });
+                        setIsAskAfterOpen(true);
+                      }}
+                      className="w-full py-2.5 px-4 rounded-xl border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 font-medium text-xs hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-all flex items-center justify-center space-x-2 cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>{isPt ? "Conversar com AFTER sobre este nó" : "Chat with AFTER about this node"}</span>
+                    </button>
+                    <p className="text-[11px] text-zinc-400 text-center">
+                      {isPt
+                        ? "Análise de IA fundamentada distinguindo intenção CONHECIDA, INFERIDA e DESCONHECIDA."
+                        : "Grounded AI analysis distinguishing KNOWN, INFERRED, and UNKNOWN intent."}
                     </p>
                   </div>
+                </>
+              ) : (
+                <div className="text-center py-12 text-zinc-400 text-xs">
+                  {isPt
+                    ? "Selecione qualquer nó no grafo para inspecionar seu racional."
+                    : "Select any node on the graph to inspect its rationale."}
                 </div>
-
-                {impactResult && (
-                  <div className="mb-4 p-3 rounded-xl bg-sky-50 dark:bg-sky-950/20 border border-sky-200 dark:border-sky-900 text-xs space-y-2">
-                    <span className="font-semibold text-sky-900 dark:text-sky-200">Impact evidence</span>
-                    {impactResult.error ? (
-                      <p className="text-sky-800 dark:text-sky-300">{impactResult.error}</p>
-                    ) : (
-                      <div className="space-y-2 text-sky-800 dark:text-sky-300">
-                        <p>{impactResult.directDependents?.length || 0} direct dependents · {impactResult.transitiveDependents?.length || 0} transitive dependents.</p>
-                        {Array.isArray(impactResult.transitiveDependents) && impactResult.transitiveDependents.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5">
-                            {impactResult.transitiveDependents.slice(0, 18).map((item: any) => (
-                              <span key={item.id} className="px-2 py-1 rounded-lg bg-white/70 dark:bg-zinc-900/70 border border-sky-200 dark:border-sky-900 text-[10px] font-mono">
-                                {item.label}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                        {Array.isArray(impactResult.evidence) && impactResult.evidence.length > 0 && (
-                          <div className="text-[10px] text-sky-700/80 dark:text-sky-300/80">
-                            Evidence: {impactResult.evidence.slice(0, 3).join(" · ")}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Signature "Why does this exist?" Action Button */}
-                <div className="pt-4 border-t border-zinc-100 dark:border-zinc-850 space-y-2">
-                  <button
-                    type="button"
-                    onClick={inspectImpact}
-                    disabled={impactLoading}
-                    className="w-full py-2.5 px-4 rounded-xl border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 font-medium text-xs hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-all flex items-center justify-center space-x-2 cursor-pointer disabled:opacity-50"
-                  >
-                    <ArrowRight className="w-4 h-4" />
-                    <span>{impactLoading ? "Analyzing impact..." : "What does this affect?"}</span>
-                  </button>
-                  <button
-                    id="inspect-node-why-btn"
-                    type="button"
-                    onClick={() => {
-                      setAiContext({
-                        type: selectedNode.filePath ? "file" : "node",
-                        label: selectedNode.filePath || selectedNode.label,
-                        path: selectedNode.filePath,
-                      });
-                      setSelectedNodeForWhy(selectedNode);
-                    }}
-                    className="w-full py-3 px-4 rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 font-medium text-xs hover:opacity-90 transition-all shadow-xs flex items-center justify-center space-x-2 cursor-pointer active:scale-98"
-                  >
-                    <Sparkles className="w-4 h-4" />
-                    <span>
-                      {language === "pt"
-                        ? "Por que isso existe? (Inspecionar Racional)"
-                        : "Why does this exist? (Inspect Rationale)"}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAiContext({
-                        type: selectedNode.filePath ? "file" : "node",
-                        label: selectedNode.filePath || selectedNode.label,
-                        path: selectedNode.filePath,
-                      });
-                      setIsAskAfterOpen(true);
-                    }}
-                    className="w-full py-2.5 px-4 rounded-xl border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 font-medium text-xs hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-all flex items-center justify-center space-x-2 cursor-pointer"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>{language === "pt" ? "Conversar com AFTER sobre este nó" : "Chat with AFTER about this node"}</span>
-                  </button>
-                  <p className="text-[11px] text-zinc-400 text-center">
-                    {language === "pt"
-                      ? "Análise de IA fundamentada distinguindo intenção CONHECIDA, INFERIDA e DESCONHECIDA."
-                      : "Grounded AI analysis distinguishing KNOWN, INFERRED, and UNKNOWN intent."}
-                  </p>
-                </div>
-              </>
-            ) : (
-              <div className="text-center py-12 text-zinc-400 text-xs">
-                {language === "pt"
-                  ? "Selecione qualquer nó no grafo para inspecionar seu racional."
-                  : "Select any node on the graph to inspect its rationale."}
-              </div>
-            )}
+              )}
+            </div>
           </div>
-        </div>
         </div>
       )}
     </div>

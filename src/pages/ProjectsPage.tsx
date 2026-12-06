@@ -16,10 +16,12 @@ import {
 } from "lucide-react";
 import { useProject } from "../context/ProjectContext";
 import { useLanguage } from "../context/LanguageContext";
+import { useToast } from "../context/ToastContext";
 import { ProjectStatistics } from "../components/ProjectStatistics";
 import { ProjectsSearchBar, ProjectsSearchTab, DiscoveryFilters } from "../components/ProjectsSearchBar";
 import { searchPublicRepositories, GitHubRepositoryItem } from "../services/githubService";
-import { LanguageColorDot, LanguageBadge } from "../utils/languageColors";
+import { LanguageColorDot } from "../utils/languageColors";
+import { AFTER_EASE } from "../components/MotionPrimitives";
 
 interface ProjectsPageProps {
   onOpenCreateProject: () => void;
@@ -29,6 +31,7 @@ interface ProjectsPageProps {
 export function ProjectsPage({ onOpenCreateProject, onNavigate }: ProjectsPageProps) {
   const { projects, currentProject, setCurrentProject, connectRepository } = useProject();
   const { language } = useLanguage();
+  const { toast } = useToast();
   const isPt = language === "pt";
 
   // Tab & Search state
@@ -135,11 +138,14 @@ export function ProjectsPage({ onOpenCreateProject, onNavigate }: ProjectsPagePr
         repository: repo.full_name,
         branch: repo.default_branch || "main",
       });
+      toast.success(isPt ? "Repositório conectado" : "Repository connected", repo.full_name);
       setActiveTab("my_projects");
       setSearchQuery("");
       onNavigate("overview");
     } catch (err: any) {
-      setPublicSearchError(err?.message || (isPt ? "Falha ao conectar repositório." : "Failed to connect repository."));
+      const msg = err?.message || (isPt ? "Falha ao conectar repositório." : "Failed to connect repository.");
+      setPublicSearchError(msg);
+      toast.error(isPt ? "Erro ao conectar" : "Connection failed", msg);
     } finally {
       setConnectingRepo(null);
     }
@@ -148,17 +154,17 @@ export function ProjectsPage({ onOpenCreateProject, onNavigate }: ProjectsPagePr
   return (
     <div className="p-6 sm:p-8 max-w-6xl mx-auto space-y-6">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-zinc-200/70 dark:border-zinc-850">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-zinc-200/70 dark:border-zinc-800">
         <div>
-          <div className="flex items-center space-x-2 text-xs text-zinc-400 font-mono mb-1">
+          <div className="flex items-center space-x-2 text-xs text-zinc-500 dark:text-zinc-400 font-mono mb-1.5">
             <span>{isPt ? "DIRETÓRIO DE PROJETOS" : "PROJECT DIRECTORY"}</span>
             <span>•</span>
             <span>{projects.length} {isPt ? "conectado(s)" : "connected"}</span>
           </div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
+          <h1 className="text-2xl sm:text-3xl font-semibold tracking-[-0.03em] text-zinc-950 dark:text-zinc-50">
             {isPt ? "Projetos e Repositórios" : "Projects & Repositories"}
           </h1>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
+          <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1.5">
             {isPt
               ? "Monitore a arquitetura dos seus softwares ou descubra repositórios públicos para rastreamento no AFTER."
               : "Monitor your software architecture or discover public repositories for continuous observation in AFTER."}
@@ -169,9 +175,9 @@ export function ProjectsPage({ onOpenCreateProject, onNavigate }: ProjectsPagePr
           id="projects-create-new-btn"
           type="button"
           onClick={onOpenCreateProject}
-          className="inline-flex items-center space-x-2 px-4 py-2 rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 text-xs font-medium hover:opacity-90 transition-opacity cursor-pointer shadow-xs shrink-0"
+          className="inline-flex items-center space-x-2 px-4 py-2.5 rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 text-sm font-medium hover:opacity-90 transition-opacity cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
         >
-          <Plus className="w-3.5 h-3.5" />
+          <Plus className="w-4 h-4" />
           <span>{isPt ? "Conectar Novo Projeto" : "Connect New Project"}</span>
         </button>
       </div>
@@ -229,10 +235,10 @@ export function ProjectsPage({ onOpenCreateProject, onNavigate }: ProjectsPagePr
               <div className="w-12 h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center mx-auto text-zinc-500">
                 <FolderGit2 className="w-6 h-6" />
               </div>
-              <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+              <h3 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100 tracking-tight">
                 {isPt ? "Nenhum projeto conectado ainda" : "No projects connected yet"}
               </h3>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed max-w-md mx-auto">
+              <p className="text-sm text-zinc-500 dark:text-zinc-400 leading-relaxed max-w-md mx-auto">
                 {isPt
                   ? "Conecte um repositório GitHub para iniciar o rastreamento de dependências, drift arquitetural e racional institucional."
                   : "Connect a GitHub repository to begin tracking dependencies, architectural drift, and institutional rationale."}
@@ -241,9 +247,9 @@ export function ProjectsPage({ onOpenCreateProject, onNavigate }: ProjectsPagePr
                 <button
                   type="button"
                   onClick={onOpenCreateProject}
-                  className="inline-flex items-center space-x-2 px-4 py-2.5 rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 text-xs font-medium hover:opacity-90 transition-opacity cursor-pointer shadow-xs"
+                  className="inline-flex items-center space-x-2 px-4 py-2.5 rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 text-sm font-medium hover:opacity-90 transition-opacity cursor-pointer shadow-xs"
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <Plus className="w-4 h-4" />
                   <span>{isPt ? "Conectar Primeiro Projeto" : "Connect First Project"}</span>
                 </button>
                 <button
@@ -252,9 +258,9 @@ export function ProjectsPage({ onOpenCreateProject, onNavigate }: ProjectsPagePr
                     setActiveTab("discover_public");
                     void fetchPublicRepos("react");
                   }}
-                  className="inline-flex items-center space-x-2 px-4 py-2.5 rounded-xl border border-zinc-250 dark:border-zinc-700 bg-white dark:bg-zinc-850 text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                  className="inline-flex items-center space-x-2 px-4 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
                 >
-                  <Globe className="w-3.5 h-3.5" />
+                  <Globe className="w-4 h-4" />
                   <span>{isPt ? "Explorar Repos Públicos" : "Explore Public Repos"}</span>
                 </button>
               </div>
@@ -262,10 +268,10 @@ export function ProjectsPage({ onOpenCreateProject, onNavigate }: ProjectsPagePr
           ) : filteredMyProjects.length === 0 ? (
             <div className="p-12 text-center rounded-3xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900/40 space-y-3">
               <Search className="w-8 h-8 text-zinc-400 mx-auto opacity-60" />
-              <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
                 {isPt ? "Nenhum projeto correspondente" : "No matching projects"}
               </h3>
-              <p className="text-xs text-zinc-400">
+              <p className="text-sm text-zinc-500 dark:text-zinc-400">
                 {isPt
                   ? `Nenhum dos seus projetos monitorados corresponde a "${searchQuery}".`
                   : `None of your monitored projects match "${searchQuery}".`}
@@ -273,100 +279,112 @@ export function ProjectsPage({ onOpenCreateProject, onNavigate }: ProjectsPagePr
               <button
                 type="button"
                 onClick={() => setSearchQuery("")}
-                className="text-xs text-zinc-900 dark:text-zinc-100 font-semibold underline cursor-pointer pt-1"
+                className="text-sm text-zinc-900 dark:text-zinc-100 font-semibold underline cursor-pointer pt-1"
               >
                 {isPt ? "Limpar busca" : "Clear filter"}
               </button>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {filteredMyProjects.map((proj) => {
-                const isSelected = currentProject?.id === proj.id;
-                return (
-                  <div
-                    key={proj.id}
-                    className={`p-6 rounded-2xl border transition-all flex flex-col justify-between space-y-5 ${
-                      isSelected
-                        ? "border-zinc-900 dark:border-zinc-100 bg-zinc-50/50 dark:bg-zinc-900/60 shadow-xs ring-1 ring-zinc-900/10 dark:ring-zinc-100/10"
-                        : "border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900/30 hover:border-zinc-300 dark:hover:border-zinc-700"
-                    }`}
-                  >
-                    <div className="space-y-3">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center space-x-2">
-                          <FolderGit2 className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0" />
-                          <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400 truncate max-w-[240px]">
-                            {proj.repository}
-                          </span>
+              <AnimatePresence mode="popLayout">
+                {filteredMyProjects.map((proj, index) => {
+                  const isSelected = currentProject?.id === proj.id;
+                  return (
+                    <motion.div
+                      layout
+                      key={proj.id}
+                      initial={{ opacity: 0, y: 14, scale: 0.985 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, scale: 0.97 }}
+                      transition={{
+                        duration: 0.24,
+                        delay: Math.min(index * 0.035, 0.2),
+                        ease: AFTER_EASE,
+                      }}
+                      whileHover={{ y: -2 }}
+                      className={`p-6 rounded-2xl border transition-colors flex flex-col justify-between space-y-5 ${
+                        isSelected
+                          ? "border-zinc-900 dark:border-zinc-100 bg-zinc-50/50 dark:bg-zinc-900/60 shadow-xs ring-1 ring-zinc-900/10 dark:ring-zinc-100/10"
+                          : "border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900/30 hover:border-zinc-300 dark:hover:border-zinc-700"
+                      }`}
+                    >
+                      <div className="space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center space-x-2 min-w-0">
+                            <FolderGit2 className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0" />
+                            <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400 truncate">
+                              {proj.repository}
+                            </span>
+                          </div>
+                          {isSelected ? (
+                            <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 text-xs font-medium shrink-0">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>{isPt ? "Ativo" : "Active"}</span>
+                            </span>
+                          ) : null}
                         </div>
-                        {isSelected ? (
-                          <span className="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-full bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 text-[10px] font-mono uppercase tracking-wider shrink-0">
-                            <CheckCircle2 className="w-3 h-3" />
-                            <span>{isPt ? "Ativo" : "Active"}</span>
+
+                        <div>
+                          <h3 className="text-lg font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
+                            {proj.name}
+                          </h3>
+                          <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1.5 leading-relaxed line-clamp-2">
+                            {proj.description || (isPt ? "Rastreamento contínuo de evolução de software ativo." : "Continuous software evolution tracking active.")}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-3.5 text-xs text-zinc-500 dark:text-zinc-400 font-mono pt-1">
+                          <span className="flex items-center space-x-1">
+                            <GitBranch className="w-3.5 h-3.5" />
+                            <span>{proj.branch}</span>
                           </span>
-                        ) : null}
+                          {proj.framework && (
+                            <span className="flex items-center space-x-1">
+                              <Code2 className="w-3.5 h-3.5" />
+                              <span>{proj.framework}</span>
+                            </span>
+                          )}
+                          {proj.language && (
+                            <span className="flex items-center space-x-1">
+                              <LanguageColorDot language={proj.language} size="xs" />
+                              <span>{proj.language}</span>
+                            </span>
+                          )}
+                        </div>
                       </div>
 
-                      <div>
-                        <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-                          {proj.name}
-                        </h3>
-                        <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1 leading-relaxed line-clamp-2">
-                          {proj.description || (isPt ? "Rastreamento contínuo de evolução de software ativo." : "Continuous software evolution tracking active.")}
-                        </p>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-3 text-xs text-zinc-500 dark:text-zinc-400 font-mono pt-1">
-                        <span className="flex items-center space-x-1">
-                          <GitBranch className="w-3 h-3" />
-                          <span>{proj.branch}</span>
+                      <div className="pt-4 border-t border-zinc-100 dark:border-zinc-800 flex items-center justify-between">
+                        <span className="text-xs text-zinc-400 font-mono">
+                          {isPt ? "Criado em " : "Created "}
+                          {new Date(proj.createdAt).toLocaleDateString(isPt ? "pt-BR" : "en-US")}
                         </span>
-                        {proj.framework && (
-                          <span className="flex items-center space-x-1">
-                            <Code2 className="w-3 h-3" />
-                            <span>{proj.framework}</span>
-                          </span>
-                        )}
-                        {proj.language && (
-                          <span className="flex items-center space-x-1">
-                            <LanguageColorDot language={proj.language} size="xs" />
-                            <span>{proj.language}</span>
-                          </span>
+
+                        {isSelected ? (
+                          <button
+                            type="button"
+                            onClick={() => onNavigate("overview")}
+                            className="inline-flex items-center space-x-1.5 text-sm font-medium text-zinc-900 dark:text-zinc-100 hover:underline cursor-pointer"
+                          >
+                            <span>{isPt ? "Abrir Visão Geral" : "Open Overview"}</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCurrentProject(proj);
+                              onNavigate("overview");
+                            }}
+                            className="px-3.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                          >
+                            {isPt ? "Alternar para este projeto" : "Switch to this project"}
+                          </button>
                         )}
                       </div>
-                    </div>
-
-                    <div className="pt-4 border-t border-zinc-100 dark:border-zinc-800 flex items-center justify-between">
-                      <span className="text-[11px] text-zinc-400 font-mono">
-                        {isPt ? "Criado em " : "Created "}
-                        {new Date(proj.createdAt).toLocaleDateString(isPt ? "pt-BR" : "en-US")}
-                      </span>
-
-                      {isSelected ? (
-                        <button
-                          type="button"
-                          onClick={() => onNavigate("overview")}
-                          className="inline-flex items-center space-x-1 text-xs font-medium text-zinc-900 dark:text-zinc-100 hover:underline cursor-pointer"
-                        >
-                          <span>{isPt ? "Abrir Visão Geral" : "Open Overview"}</span>
-                          <ArrowRight className="w-3.5 h-3.5" />
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCurrentProject(proj);
-                            onNavigate("overview");
-                          }}
-                          className="px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
-                        >
-                          {isPt ? "Alternar para este projeto" : "Switch to this project"}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
+                    </motion.div>
+                  );
+                })}
+              </AnimatePresence>
             </div>
           )}
         </>
@@ -434,7 +452,7 @@ export function ProjectsPage({ onOpenCreateProject, onNavigate }: ProjectsPagePr
                               ) : (
                                 <Globe className="w-4 h-4 text-zinc-400 shrink-0" />
                               )}
-                              <span className="font-mono text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                              <span className="font-mono text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
                                 {repo.full_name}
                               </span>
                             </div>
@@ -446,19 +464,19 @@ export function ProjectsPage({ onOpenCreateProject, onNavigate }: ProjectsPagePr
                               className="text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 transition-colors p-1"
                               title={isPt ? "Ver no GitHub" : "View on GitHub"}
                             >
-                              <ExternalLink className="w-3.5 h-3.5" />
+                              <ExternalLink className="w-4 h-4" />
                             </a>
                           </div>
 
                           {/* Description */}
-                          <p className="text-xs text-zinc-600 dark:text-zinc-350 line-clamp-2 leading-relaxed min-h-[32px]">
+                          <p className="text-sm text-zinc-600 dark:text-zinc-300 line-clamp-2 leading-relaxed min-h-[42px]">
                             {repo.description || (isPt ? "Sem descrição fornecida no GitHub." : "No description provided on GitHub.")}
                           </p>
 
                           {/* Metadata badges: Stars, Forks, Language */}
-                          <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
+                          <div className="flex flex-wrap items-center gap-2 pt-1 text-xs font-mono text-zinc-500 dark:text-zinc-400">
                             {repo.language && (
-                              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 border border-zinc-250 dark:border-zinc-700/60 font-sans font-medium text-zinc-700 dark:text-zinc-300">
+                              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/60 font-sans font-medium text-zinc-700 dark:text-zinc-300">
                                 <LanguageColorDot language={repo.language} size="xs" />
                                 <span>{repo.language}</span>
                               </span>
@@ -469,8 +487,8 @@ export function ProjectsPage({ onOpenCreateProject, onNavigate }: ProjectsPagePr
                               </span>
                             )}
 
-                            <span className="flex items-center space-x-1 text-amber-500 font-medium">
-                              <Star className="w-3 h-3 fill-current" />
+                            <span className="flex items-center space-x-1 text-amber-500 font-medium tabular-nums">
+                              <Star className="w-3.5 h-3.5 fill-current" />
                               <span>
                                 {repo.stargazers_count >= 1000
                                   ? `${(repo.stargazers_count / 1000).toFixed(1)}k`
@@ -479,8 +497,8 @@ export function ProjectsPage({ onOpenCreateProject, onNavigate }: ProjectsPagePr
                             </span>
 
                             {repo.forks_count > 0 && (
-                              <span className="flex items-center space-x-1 text-zinc-400">
-                                <GitFork className="w-3 h-3" />
+                              <span className="flex items-center space-x-1 text-zinc-400 tabular-nums">
+                                <GitFork className="w-3.5 h-3.5" />
                                 <span>
                                   {repo.forks_count >= 1000
                                     ? `${(repo.forks_count / 1000).toFixed(1)}k`
@@ -490,15 +508,15 @@ export function ProjectsPage({ onOpenCreateProject, onNavigate }: ProjectsPagePr
                             )}
 
                             <span className="flex items-center space-x-1 text-zinc-400">
-                              <GitBranch className="w-3 h-3" />
+                              <GitBranch className="w-3.5 h-3.5" />
                               <span>{repo.default_branch || "main"}</span>
                             </span>
                           </div>
                         </div>
 
                         {/* Bottom Action: Connect to AFTER platform */}
-                        <div className="pt-3 border-t border-zinc-100 dark:border-zinc-850 flex items-center justify-between">
-                          <span className="text-[10px] text-zinc-400 font-mono">
+                        <div className="pt-3 border-t border-zinc-100 dark:border-zinc-800 flex items-center justify-between">
+                          <span className="text-xs text-zinc-400 font-mono">
                             {isPt ? "Público" : "Public"}
                           </span>
 
@@ -512,11 +530,11 @@ export function ProjectsPage({ onOpenCreateProject, onNavigate }: ProjectsPagePr
                               type="button"
                               onClick={() => void handleConnectPublicRepo(repo)}
                               disabled={isConnectingThis}
-                              className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 text-xs font-semibold hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer shadow-xs"
+                              className="inline-flex items-center space-x-1.5 px-3.5 py-1.5 rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 text-xs font-semibold hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer shadow-xs"
                             >
                               {isConnectingThis ? (
                                 <>
-                                  <RefreshCw className="w-3 h-3 animate-spin" />
+                                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                                   <span>{isPt ? "Conectando…" : "Connecting…"}</span>
                                 </>
                               ) : (
@@ -537,16 +555,16 @@ export function ProjectsPage({ onOpenCreateProject, onNavigate }: ProjectsPagePr
               {/* Infinite Scroll Sentinel & Loader */}
               <div ref={sentinelRef} className="py-8 flex items-center justify-center">
                 {loadingMorePublic ? (
-                  <div className="flex items-center space-x-2 text-xs font-mono text-zinc-500 bg-zinc-100 dark:bg-zinc-850 px-4 py-2 rounded-full border border-zinc-200 dark:border-zinc-800 animate-pulse">
+                  <div className="flex items-center space-x-2 text-xs font-mono text-zinc-500 bg-zinc-100 dark:bg-zinc-900 px-4 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800">
                     <RefreshCw className="w-4 h-4 animate-spin text-sky-500" />
                     <span>{isPt ? "Carregando mais repositórios..." : "Loading more repositories..."}</span>
                   </div>
                 ) : hasMorePublic && publicRepos.length > 0 ? (
-                  <span className="text-[11px] text-zinc-400 font-mono">
+                  <span className="text-xs text-zinc-400 font-mono">
                     {isPt ? "Role para carregar mais automaticamente" : "Scroll down to load more automatically"}
                   </span>
                 ) : publicRepos.length > 0 ? (
-                  <span className="text-[11px] text-zinc-400 font-mono">
+                  <span className="text-xs text-zinc-400 font-mono">
                     {isPt ? "Fim dos repositórios públicos" : "End of public repositories"}
                   </span>
                 ) : null}

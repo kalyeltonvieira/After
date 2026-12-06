@@ -1,5 +1,5 @@
 import React, { lazy, Suspense, useEffect, useState } from "react";
-import { motion, AnimatePresence } from "motion/react";
+import { motion, AnimatePresence, MotionConfig } from "motion/react";
 import { ThemeProvider } from "./context/ThemeContext";
 import { LanguageProvider, useLanguage } from "./context/LanguageContext";
 import { useAuth } from "./lib/auth";
@@ -75,7 +75,7 @@ function MainApp() {
   if (authLoading) {
     return (
       <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950 flex flex-col items-center justify-center space-y-4">
-        <span className="font-mono font-bold tracking-tighter text-2xl text-zinc-950 dark:text-zinc-50 animate-pulse">
+        <span className="font-mono font-bold tracking-tighter text-2xl text-zinc-950 dark:text-zinc-50">
           AFTER
         </span>
       </div>
@@ -110,7 +110,7 @@ function MainApp() {
       />
 
       {/* Main Body */}
-      <div className="flex-1 min-h-0 h-[calc(100vh-3.5rem)] flex overflow-hidden">
+      <div className="flex-1 min-h-0 flex overflow-hidden">
         {/* Sidebar */}
         <Sidebar
           currentView={currentView}
@@ -123,7 +123,23 @@ function MainApp() {
 
         {/* Dynamic Main View */}
         <main className="min-w-0 min-h-0 flex-1 h-full overflow-x-hidden overflow-y-auto overscroll-y-contain transition-[padding] duration-300 ease-out">
-          <Suspense fallback={<div className="p-8 text-xs text-zinc-500 font-mono">Loading view…</div>}>
+          <Suspense
+            fallback={
+              <div className="p-6 sm:p-8 max-w-6xl mx-auto space-y-6">
+                <div className="space-y-2 pb-4 border-b border-zinc-200/70 dark:border-zinc-800/70">
+                  <div className="h-3 w-32 rounded after-skeleton" />
+                  <div className="h-7 w-64 rounded-lg after-skeleton" />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="h-28 rounded-2xl after-skeleton" />
+                  <div className="h-28 rounded-2xl after-skeleton" />
+                  <div className="h-28 rounded-2xl after-skeleton" />
+                  <div className="h-28 rounded-2xl after-skeleton" />
+                </div>
+                <div className="h-52 rounded-2xl after-skeleton" />
+              </div>
+            }
+          >
             <AnimatePresence mode="wait">
               <motion.div
               key={currentView}
@@ -196,14 +212,16 @@ function MainApp() {
 
 export default function App() {
   return (
-    <ThemeProvider>
-      <LanguageProvider>
-        <ProjectProvider>
-          <ToastProvider>
-            <MainApp />
-          </ToastProvider>
-        </ProjectProvider>
-      </LanguageProvider>
-    </ThemeProvider>
+    <MotionConfig reducedMotion="user">
+      <ThemeProvider>
+        <LanguageProvider>
+          <ProjectProvider>
+            <ToastProvider>
+              <MainApp />
+            </ToastProvider>
+          </ProjectProvider>
+        </LanguageProvider>
+      </ThemeProvider>
+    </MotionConfig>
   );
 }

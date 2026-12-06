@@ -1,5 +1,12 @@
 import crypto from "node:crypto";
-import { getAdminFirestore } from "./auth.js";
+import {
+  deleteTokenVaultEntry,
+  getTokenVaultEntry,
+  saveOAuthState,
+  saveTokenVaultEntry,
+  takeOAuthState,
+} from "./localStore.js";
+
 interface GitHubSession {
   uid: string;
   token: string;
@@ -17,12 +24,12 @@ export async function createOAuthState(uid: string): Promise<string> {
   const expiresAt = Date.now() + STATE_TTL;
   states.set(state, { uid, expiresAt });
   try {
-    await getAdminFirestore().collection("githubOAuthStates").doc(state).set({
+    await saveOAuthState(state, {
       uid,
       expiresAt,
       createdAt: new Date().toISOString(),
     });
-  } catch (error: any) {
+  } catch {
     // In-memory state remains active as fallback
   }
   return state;
@@ -33,21 +40,13 @@ export async function consumeOAuthState(state: string): Promise<{ uid: string; e
   states.delete(state);
   if (record && record.expiresAt >= Date.now()) {
     try {
-      await getAdminFirestore().collection("githubOAuthStates").doc(state).delete();
+      await takeOAuthState(state);
     } catch {}
     return record;
   }
 
   try {
-    const docRef = getAdminFirestore().collection("githubOAuthStates").doc(state);
-    const snap = await docRef.get();
-    if (snap.exists) {
-      const data = snap.data();
-      await docRef.delete();
-      if (data && Number(data.expiresAt) >= Date.now() && data.uid) {
-        return { uid: String(data.uid), expiresAt: Number(data.expiresAt) };
-      }
-    }
+    return await takeOAuthState(state);
   } catch {}
 
   return null;
@@ -101,21 +100,12 @@ export async function revokeGitHubSession(sessionId: string | undefined, uid?: s
   if (uid) userSessions.delete(uid);
   if (uid) {
     try {
-      await getAdminFirestore().collection("githubTokenVault").doc(uid).delete();
+      await deleteTokenVaultEntry(uid);
     } catch (error: any) {
-      // A missing user document should not prevent local session revocation.
-      if (error?.code !== 5) {
-        console.warn(
-          "Could not remove persisted GitHub token:",
-          error?.code === 7
-            ? "Firestore Admin lacks IAM permission for the configured database; encrypted cookie fallback remains active."
-            : error?.message || error
-        );
-      }
+      console.warn("Could not remove persisted GitHub token:", error?.message || error);
     }
   }
 }
-
 
 function encryptionKey(): Buffer {
   const raw = process.env.GITHUB_TOKEN_ENCRYPTION_KEY?.trim();
@@ -169,18 +159,10 @@ export async function persistGitHubToken(uid: string, token: string) {
 
   try {
     const encrypted = encryptToken(token.trim());
-    await getAdminFirestore().collection("githubTokenVault").doc(uid).set({
-      accessToken: encrypted,
-      updatedAt: new Date().toISOString(),
-    });
+    await saveTokenVaultEntry(uid, encrypted);
     return true;
   } catch (error: any) {
-    console.warn(
-      "Could not persist GitHub token:",
-      error?.code === 7
-        ? "Firestore Admin lacks IAM permission for the configured database; encrypted cookie fallback remains active."
-        : error?.message || error
-    );
+    console.warn("Could not persist GitHub token:", error?.message || error);
     return false;
   }
 }
@@ -189,8 +171,8 @@ export async function getPersistentGitHubToken(uid: string) {
   if (!uid) return null;
 
   try {
-    const snapshot = await getAdminFirestore().collection("githubTokenVault").doc(uid).get();
-    return decryptToken(snapshot.data()?.accessToken);
+    const accessToken = await getTokenVaultEntry(uid);
+    return decryptToken(accessToken);
   } catch (error: any) {
     console.warn("Could not restore GitHub token:", error?.message || error);
     return null;

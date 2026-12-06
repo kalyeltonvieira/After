@@ -42,7 +42,7 @@ interface CreateProjectModalProps {
 
 export function CreateProjectModal({ isOpen, onClose, onSuccess }: CreateProjectModalProps) {
   const { connectRepository, createProject } = useProject();
-  const { user: firebaseUser, connectGitHub } = useAuth();
+  const { connectGitHub } = useAuth();
   const { t, language } = useLanguage();
 
   const [activeTab, setActiveTab] = useState<"github" | "manual">("github");
@@ -329,7 +329,7 @@ export function CreateProjectModal({ isOpen, onClose, onSuccess }: CreateProject
           {/* Tab 1: Connect GitHub */}
           {activeTab === "github" && (
             <form onSubmit={handleConnectGitHub} className="space-y-4">
-            <div className="p-3.5 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-850/50 space-y-3">
+            <div className="p-3.5 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-900/50 space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center space-x-2">
                   <ShieldCheck className="w-4 h-4 text-emerald-500" />
@@ -473,7 +473,7 @@ export function CreateProjectModal({ isOpen, onClose, onSuccess }: CreateProject
                           ))}
                           {visibleRepoCount < filteredRepos.length && (
                             <div className="flex items-center justify-center gap-2 py-3 text-[10px] text-zinc-400 font-mono">
-                              <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse" />
+                              <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />
                               {language === "pt" ? "Role para carregar mais" : "Scroll to load more"}
                             </div>
                           )}
@@ -507,7 +507,7 @@ export function CreateProjectModal({ isOpen, onClose, onSuccess }: CreateProject
                             }
                           }}
                           placeholder={language === "pt" ? "Pesquisar qualquer repositório público (ex: torvalds/linux, tailwindcss)..." : "Search any public repo (e.g. torvalds/linux, tailwindcss)..."}
-                          className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-zinc-250 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-zinc-900 dark:text-zinc-100 outline-none focus:ring-1 focus:ring-zinc-900 dark:focus:ring-zinc-100"
+                          className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-zinc-900 dark:text-zinc-100 outline-none focus:ring-1 focus:ring-zinc-900 dark:focus:ring-zinc-100"
                         />
                       </div>
                       <button
@@ -663,7 +663,7 @@ export function CreateProjectModal({ isOpen, onClose, onSuccess }: CreateProject
                       ? "border-amber-400 dark:border-amber-500/60 focus:ring-amber-500/30"
                       : isValid
                       ? "border-emerald-500 dark:border-emerald-500/70 focus:ring-emerald-500/30"
-                      : "border-zinc-200 dark:border-zinc-750 focus:ring-zinc-900 dark:focus:ring-zinc-100"
+                      : "border-zinc-200 dark:border-zinc-700 focus:ring-zinc-900 dark:focus:ring-zinc-100"
                   }`}
                 />
                 {isValid && (
@@ -708,14 +708,14 @@ export function CreateProjectModal({ isOpen, onClose, onSuccess }: CreateProject
                 value={repoBranch}
                 onChange={(e) => setRepoBranch(e.target.value)}
                 placeholder="e.g. main or master"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-750 bg-white dark:bg-zinc-800 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100 font-mono"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100 font-mono"
               />
             </div>
 
 
             {loading && loadingStep && (
-              <div className="p-3 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-xs font-mono text-zinc-700 dark:text-zinc-300 flex items-center space-x-2 animate-pulse">
-                <span className="w-2 h-2 rounded-full bg-zinc-900 dark:bg-zinc-100" />
+              <div className="p-3 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-xs font-mono text-zinc-700 dark:text-zinc-300 flex items-center space-x-2">
+                <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
                 <span>{loadingStep}</span>
               </div>
             )}
@@ -762,7 +762,7 @@ export function CreateProjectModal({ isOpen, onClose, onSuccess }: CreateProject
                 value={manualName}
                 onChange={(e) => setManualName(e.target.value)}
                 placeholder="e.g. Payments Gateway"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-750 bg-white dark:bg-zinc-800 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100"
               />
             </div>
 
@@ -775,7 +775,7 @@ export function CreateProjectModal({ isOpen, onClose, onSuccess }: CreateProject
                 value={manualDescription}
                 onChange={(e) => setManualDescription(e.target.value)}
                 placeholder={language === "pt" ? "Breve descrição do objetivo do serviço..." : "Brief description of the service purpose..."}
-                className="w-full px-3.5 py-2 rounded-xl border border-zinc-200 dark:border-zinc-750 bg-white dark:bg-zinc-800 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100 resize-none"
+                className="w-full px-3.5 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100 resize-none"
               />
             </div>
 
@@ -789,7 +789,7 @@ export function CreateProjectModal({ isOpen, onClose, onSuccess }: CreateProject
                   value={manualFramework}
                   onChange={(e) => setManualFramework(e.target.value)}
                   placeholder="e.g. Next.js"
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-750 bg-white dark:bg-zinc-800 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100"
+                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100"
                 />
               </div>
               <div>
@@ -801,7 +801,7 @@ export function CreateProjectModal({ isOpen, onClose, onSuccess }: CreateProject
                   value={manualLanguage}
                   onChange={(e) => setManualLanguage(e.target.value)}
                   placeholder="e.g. TypeScript"
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-750 bg-white dark:bg-zinc-800 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100"
+                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100"
                 />
               </div>
             </div>

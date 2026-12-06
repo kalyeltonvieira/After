@@ -1,8 +1,8 @@
 import { Router } from "express";
 import type { AuthenticatedRequest } from "../auth.js";
 import { requireGitHubUser } from "../auth.js";
-import { getAdminFirestore } from "../auth.js";
-import { loadProjectContext, listUserProjectsViaRest } from "../projectContext.js";
+import { listProjectsByOwner, saveProjectDoc } from "../localStore.js";
+import { loadProjectContext } from "../projectContext.js";
 
 import { getGitHubToken, getPersistentGitHubToken, readEncryptedGitHubTokenCookie } from "../githubSession.js";
 import { parseGitHubRepo, getCompleteRepositoryTree, getGitBlobContent } from "../services/githubService.js";
@@ -108,7 +108,7 @@ function safeDocPath(id: unknown): string | null {
 async function getProjectRepository(req: AuthenticatedRequest, rawProjectId: string) {
   const projectId = safeDocPath(rawProjectId);
   if (!projectId) throw Object.assign(new Error("Valid non-empty projectId is required."), { status: 400 });
-  const context = await loadProjectContext(projectId, req.user?.uid || "github-user", req.firebaseToken);
+  const context = await loadProjectContext(projectId, req.user?.uid || "github-user");
   if (!context) {
     throw Object.assign(new Error("Project not found or not owned by the current user."), { status: 404 });
   }
@@ -128,8 +128,7 @@ async function getProjectRepository(req: AuthenticatedRequest, rawProjectId: str
       // Non-blocking
     }
   }
-  const db = getAdminFirestore();
-  return { db, project, parsed, token };
+  return { project, parsed, token };
 }
 
 function handleRouteError(res: any, error: any) {
@@ -699,12 +698,10 @@ repositoryRouter.get("/global-search", async (req: AuthenticatedRequest, res) =>
     if (q.length < 2) return res.json({ query: q, results: [] });
 
     let projects: any[] = [];
-    if (req.firebaseToken) {
-      try {
-        projects = await listUserProjectsViaRest(req.user?.uid || "github-user", req.firebaseToken);
-      } catch {
-        projects = [];
-      }
+    try {
+      projects = await listProjectsByOwner(req.user?.uid || "github-user");
+    } catch {
+      projects = [];
     }
     projects = projects
       .filter((project: any) => parseGitHubRepo(String(project.repository || "")))
@@ -1023,7 +1020,7 @@ repositoryRouter.get("/watch", async (req: AuthenticatedRequest, res) => {
 
 repositoryRouter.post("/watch", async (req: AuthenticatedRequest, res) => {
   try {
-    const { db, project } = await getProjectRepository(req, String(req.body.projectId || ""));
+    const { project } = await getProjectRepository(req, String(req.body.projectId || ""));
     const projectId = String(req.body.projectId);
     const enabled = req.body.enabled !== false;
     const type = String(req.body.type || "repository");
@@ -1040,12 +1037,11 @@ repositoryRouter.post("/watch", async (req: AuthenticatedRequest, res) => {
     }
 
     const id = crypto.createHash("sha256").update(`${type}:${target}`).digest("hex").slice(0, 20);
-    const projectRef = db.collection("projects").doc(projectId);
     const existingTargets = Array.isArray(project.watchTargets) ? project.watchTargets : [];
 
     if (!enabled) {
       const next = existingTargets.filter((watch: any) => watch.id !== id);
-      await projectRef.set({ watchTargets: next, updatedAt: new Date().toISOString() }, { merge: true });
+      await saveProjectDoc(projectId, { watchTargets: next, updatedAt: new Date().toISOString() }, { merge: true });
       return res.json({ watching: false, watchTargets: next });
     }
 
@@ -1066,21 +1062,19 @@ repositoryRouter.post("/watch", async (req: AuthenticatedRequest, res) => {
       ...existingTargets.filter((watch: any) => watch.id !== id),
     ].slice(0, 100);
 
-    await projectRef.set({ watchTargets: next, updatedAt: now }, { merge: true });
+    await saveProjectDoc(projectId, { watchTargets: next, updatedAt: now }, { merge: true });
     return res.json({ watching: true, watchTarget, watchTargets: next });
   } catch (error) { return handleRouteError(res, error); }
 });
 
 repositoryRouter.delete("/watch/:id", async (req: AuthenticatedRequest, res) => {
   try {
-    const { db } = await getProjectRepository(req, String(req.query.projectId || ""));
+    const { project } = await getProjectRepository(req, String(req.query.projectId || ""));
     const projectId = String(req.query.projectId);
     const id = String(req.params.id);
-    const projectRef = db.collection("projects").doc(projectId);
-    const snap = await projectRef.get();
-    const current = Array.isArray(snap.data()?.watchTargets) ? snap.data()?.watchTargets : [];
+    const current = Array.isArray(project.watchTargets) ? project.watchTargets : [];
     const next = current.filter((watch: any) => watch.id !== id);
-    await projectRef.set({ watchTargets: next, updatedAt: new Date().toISOString() }, { merge: true });
+    await saveProjectDoc(projectId, { watchTargets: next, updatedAt: new Date().toISOString() }, { merge: true });
     return res.json({ watching: false, watchTargets: next });
   } catch (error) { return handleRouteError(res, error); }
 });
@@ -1099,7 +1093,7 @@ repositoryRouter.get("/notifications", async (req: AuthenticatedRequest, res) =>
 
 repositoryRouter.post("/notifications/:id/read", async (req: AuthenticatedRequest, res) => {
   try {
-    const { db, project } = await getProjectRepository(req, String(req.body.projectId || req.query.projectId || ""));
+    const { project } = await getProjectRepository(req, String(req.body.projectId || req.query.projectId || ""));
     const projectId = String(req.body.projectId || req.query.projectId);
     const id = String(req.params.id);
     const notifications = Array.isArray(project.notifications) ? project.notifications : [];
@@ -1108,14 +1102,14 @@ repositoryRouter.post("/notifications/:id/read", async (req: AuthenticatedReques
         ? { ...notification, read: true, readAt: new Date().toISOString() }
         : notification
     );
-    await db.collection("projects").doc(projectId).set({ notifications: next }, { merge: true });
+    await saveProjectDoc(projectId, { notifications: next }, { merge: true });
     return res.json({ read: true });
   } catch (error) { return handleRouteError(res, error); }
 });
 
 repositoryRouter.post("/notifications/read-all", async (req: AuthenticatedRequest, res) => {
   try {
-    const { db, project } = await getProjectRepository(req, String(req.body.projectId || req.query.projectId || ""));
+    const { project } = await getProjectRepository(req, String(req.body.projectId || req.query.projectId || ""));
     const projectId = String(req.body.projectId || req.query.projectId);
     const now = new Date().toISOString();
     const notifications = Array.isArray(project.notifications) ? project.notifications : [];
@@ -1124,7 +1118,7 @@ repositoryRouter.post("/notifications/read-all", async (req: AuthenticatedReques
       read: true,
       readAt: notification.readAt || now,
     }));
-    await db.collection("projects").doc(projectId).set({ notifications: next, updatedAt: now }, { merge: true });
+    await saveProjectDoc(projectId, { notifications: next, updatedAt: now }, { merge: true });
     return res.json({ read: true });
   } catch (error) { return handleRouteError(res, error); }
 });

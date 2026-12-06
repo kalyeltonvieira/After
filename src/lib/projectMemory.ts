@@ -1,14 +1,14 @@
 import type { ProjectEvent, SoftwareMemoryEntry } from "../types";
 
 /**
- * Removes undefined values before Firestore writes without mutating the input.
- * Special Firebase objects, Dates, and other non-plain instances are preserved.
+ * Removes undefined values before persistence writes without mutating the input.
+ * Dates and other non-plain class instances are preserved.
  */
-export function sanitizeFirestoreData<T>(value: T): T {
+export function sanitizeProjectData<T>(value: T): T {
   if (Array.isArray(value)) {
     return value
       .filter((item) => item !== undefined)
-      .map((item) => sanitizeFirestoreData(item)) as T;
+      .map((item) => sanitizeProjectData(item)) as T;
   }
 
   if (value === null || typeof value !== "object") return value;
@@ -20,7 +20,7 @@ export function sanitizeFirestoreData<T>(value: T): T {
 
   const entries = Object.entries(value as Record<string, unknown>)
     .filter(([, item]) => item !== undefined)
-    .map(([key, item]) => [key, sanitizeFirestoreData(item)] as const);
+    .map(([key, item]) => [key, sanitizeProjectData(item)] as const);
 
   return Object.fromEntries(entries) as T;
 }

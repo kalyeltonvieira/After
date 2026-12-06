@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { getAdminFirestore } from "../auth.js";
+import { getProjectDoc, listAllProjects, saveProjectDoc, updateProjectDoc } from "../localStore.js";
 import { getPersistentGitHubToken } from "../githubSession.js";
 import { parseGitHubRepo, getCompleteRepositoryTree, getGitBlobContent } from "./githubService.js";
 import { matchingWatchTargets, normalizeBranchRef } from "./observation.js";
@@ -78,33 +78,34 @@ async function fetchChangedFiles(owner: string, repo: string, ref: string, paths
   return results;
 }
 async function setJob(projectId: string, jobId: string, patch: Record<string, any>) {
-  const db = getAdminFirestore();
-  const projectRef = db.collection("projects").doc(projectId);
-  const snapshot = await projectRef.get();
-  if (!snapshot.exists) throw new Error("Project no longer exists.");
+  const now = new Date().toISOString();
+  const updated = await updateProjectDoc(projectId, (project) => {
+    if (!project) return null;
+    const jobs = Array.isArray(project.analysisJobs) ? project.analysisJobs : [];
+    const existing = jobs.find((job: any) => job.id === jobId) || {
+      id: jobId,
+      projectId,
+    };
+    const nextJob = {
+      ...existing,
+      ...patch,
+      id: jobId,
+      projectId,
+      updatedAt: now,
+    };
+    const nextJobs = [
+      nextJob,
+      ...jobs.filter((job: any) => job.id !== jobId),
+    ].slice(0, 30);
 
-  const project = snapshot.data() || {};
-  const jobs = Array.isArray(project.analysisJobs) ? project.analysisJobs : [];
-  const existing = jobs.find((job: any) => job.id === jobId) || {
-    id: jobId,
-    projectId,
-  };
-  const nextJob = {
-    ...existing,
-    ...patch,
-    id: jobId,
-    projectId,
-    updatedAt: new Date().toISOString(),
-  };
-  const nextJobs = [
-    nextJob,
-    ...jobs.filter((job: any) => job.id !== jobId),
-  ].slice(0, 30);
+    return {
+      ...project,
+      analysisJobs: nextJobs,
+      updatedAt: now,
+    };
+  });
 
-  await projectRef.set({
-    analysisJobs: nextJobs,
-    updatedAt: nextJob.updatedAt,
-  }, { merge: true });
+  if (!updated) throw new Error("Project no longer exists.");
 }
 
 function makeFileNode(path: string) {
@@ -181,18 +182,14 @@ function extractSymbols(path: string, content: string, parent: any) {
 }
 
 export async function enqueueIncrementalAnalysis(input: IncrementalInput) {
-  const db = getAdminFirestore();
   const identity = input.commitSha || input.deliveryId || crypto.randomUUID();
   const jobId = `incremental_${crypto.createHash("sha256").update(`${input.projectId}:${identity}`).digest("hex").slice(0, 24)}`;
-  const projectRef = db.collection("projects").doc(input.projectId);
-  const projectSnapshot = await projectRef.get();
-  if (!projectSnapshot.exists || projectSnapshot.data()?.ownerId !== input.ownerId) {
+  const project = await getProjectDoc(input.projectId);
+  if (!project || project.ownerId !== input.ownerId) {
     throw new Error("Project no longer exists or is not owned by the event owner.");
   }
 
-  const existingJobs = Array.isArray(projectSnapshot.data()?.analysisJobs)
-    ? (projectSnapshot.data()?.analysisJobs || [])
-    : [];
+  const existingJobs = Array.isArray(project.analysisJobs) ? project.analysisJobs : [];
   const existing = existingJobs.find((job: any) => job.id === jobId);
   if (existing && ["queued", "fetching", "analyzing", "building_graph"].includes(String(existing.status))) {
     return { jobId, queued: false };
@@ -212,7 +209,7 @@ export async function enqueueIncrementalAnalysis(input: IncrementalInput) {
     createdAt: existing?.createdAt || now,
     updatedAt: now,
   };
-  await projectRef.set({
+  await saveProjectDoc(input.projectId, {
     analysisJobs: [job, ...existingJobs.filter((item: any) => item.id !== jobId)].slice(0, 30),
     updatedAt: now,
   }, { merge: true });
@@ -233,14 +230,11 @@ export async function enqueueIncrementalAnalysis(input: IncrementalInput) {
 }
 
 async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string }) {
-  const db = getAdminFirestore();
-  const projectRef = db.collection("projects").doc(input.projectId);
   try {
     await setJob(input.projectId, input.jobId, { status: "fetching", startedAt: new Date().toISOString(), error: null });
 
-    const projectSnap = await projectRef.get();
-    if (!projectSnap.exists || projectSnap.data()?.ownerId !== input.ownerId) throw new Error("Project no longer exists or is not owned by the event owner.");
-    const project = projectSnap.data() || {};
+    const project = await getProjectDoc(input.projectId);
+    if (!project || project.ownerId !== input.ownerId) throw new Error("Project no longer exists or is not owned by the event owner.");
     const parsed = parseGitHubRepo(String(project.repository || ""));
     if (!parsed) throw new Error("Project repository is not a valid GitHub repository.");
 
@@ -370,7 +364,7 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
       graphEdges: normalizedEdges,
       updatedAt: now,
     };
-    await projectRef.set(update, { merge: true });
+    await saveProjectDoc(input.projectId, update, { merge: true });
     const memoryEntry = {
       id: `analysis_${input.jobId}`,
       projectId: input.projectId,
@@ -390,10 +384,11 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
       observedAt: now,
     };
     const existingMemory = Array.isArray(project.memoryEntries) ? project.memoryEntries : [];
-    await projectRef.set({
+    const memoryWithAnalysis = [memoryEntry, ...existingMemory.filter((entry: any) => entry.id !== memoryEntry.id)].slice(0, 200);
+    await saveProjectDoc(input.projectId, {
       graphNodes: nodes,
       graphEdges: normalizedEdges,
-      memoryEntries: [memoryEntry, ...existingMemory.filter((entry: any) => entry.id !== memoryEntry.id)].slice(0, 200),
+      memoryEntries: memoryWithAnalysis,
       updatedAt: now,
     }, { merge: true });
 
@@ -475,7 +470,7 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
         ].slice(0, 100)
       : existingNotifications;
 
-    await projectRef.set({
+    await saveProjectDoc(input.projectId, {
       insights: nextInsights,
       notifications: nextNotifications,
       memoryEntries: [
@@ -497,7 +492,7 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
           createdAt: now,
           observedAt: now,
         },
-        ...existingMemory.filter((entry: any) => entry.id !== `memory_${insightId}`),
+        ...memoryWithAnalysis.filter((entry: any) => entry.id !== `memory_${insightId}`),
       ].slice(0, 250),
       updatedAt: now,
     }, { merge: true });
@@ -520,18 +515,16 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
 
 
 export async function recoverQueuedIncrementalAnalyses() {
-  const db = getAdminFirestore();
-  let snapshot;
+  let projects: Array<Record<string, any>>;
   try {
-    snapshot = await db.collection("projects").limit(100).get();
+    projects = await listAllProjects(100);
   } catch {
     return 0;
   }
 
   let recovered = 0;
 
-  for (const projectDoc of snapshot.docs) {
-    const project = projectDoc.data();
+  for (const project of projects) {
     const jobs = Array.isArray(project.analysisJobs) ? project.analysisJobs : [];
 
     for (const job of jobs) {
@@ -539,7 +532,7 @@ export async function recoverQueuedIncrementalAnalyses() {
 
       const input: IncrementalInput & { jobId: string } = {
         jobId: job.id,
-        projectId: String(job.projectId || projectDoc.id),
+        projectId: String(job.projectId || project.id),
         ownerId: String(job.ownerId),
         branch: String(job.branch || project.branch || project.defaultBranch || ""),
         changedFiles: Array.isArray(job.changedFiles) ? job.changedFiles.filter((v: any) => typeof v === "string") : [],

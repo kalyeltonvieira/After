@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback } from "react";
+import { motion } from "motion/react";
 import {
   FileCode2,
   GitCommit,
@@ -18,6 +19,7 @@ import {
 import { useProject } from "../context/ProjectContext";
 import { useLanguage } from "../context/LanguageContext";
 import { authenticatedHeaders } from "../lib/api";
+import { AFTER_EASE, AnimatedNumber, StaggerCard } from "./MotionPrimitives";
 
 import { getLanguageColor } from "../utils/languageColors";
 
@@ -55,7 +57,7 @@ export function ProjectStatistics({
   compact = false,
   onNavigate,
 }: ProjectStatisticsProps) {
-  const { currentProject } = useProject();
+  const { currentProject, loadingProjects } = useProject();
   const { language } = useLanguage();
 
   const activeProjectId = propProjectId || currentProject?.id;
@@ -71,6 +73,9 @@ export function ProjectStatistics({
       setStats(null);
       return;
     }
+    if (!propProjectId && loadingProjects) {
+      return;
+    }
 
     setLoading(true);
     setError(null);
@@ -79,7 +84,10 @@ export function ProjectStatistics({
       const headers = await authenticatedHeaders();
       const response = await fetch(
         `/api/projects?projectId=${encodeURIComponent(activeProjectId)}`,
-        { headers }
+        {
+          credentials: "include",
+          headers,
+        }
       );
 
       if (!response.ok) {
@@ -102,7 +110,7 @@ export function ProjectStatistics({
     } finally {
       setLoading(false);
     }
-  }, [activeProjectId]);
+  }, [activeProjectId, propProjectId, loadingProjects]);
 
   useEffect(() => {
     fetchStatistics();
@@ -158,19 +166,16 @@ export function ProjectStatistics({
             <BarChartIcon className="w-5 h-5" />
           </div>
           <div>
-            <div className="flex items-center space-x-2">
-              <h3 className="text-sm sm:text-base font-semibold text-zinc-900 dark:text-zinc-100 tracking-tight">
+            <div className="flex items-center space-x-2.5">
+              <h3 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-zinc-100 tracking-[-0.02em]">
                 {isPt ? "Estatísticas do Projeto" : "Project Statistics"}
               </h3>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-mono uppercase bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 border border-zinc-200/60 dark:border-zinc-700/60">
-                /api/projects
-              </span>
             </div>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-              {currentProject?.name || activeProjectId}
+            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 flex items-center flex-wrap gap-x-2">
+              <span className="font-medium text-zinc-700 dark:text-zinc-300">{currentProject?.name || activeProjectId}</span>
               {stats?.branch && (
-                <span className="ml-2 font-mono text-[11px] text-zinc-400 inline-flex items-center gap-1">
-                  <GitBranch className="w-3 h-3" />
+                <span className="font-mono text-xs text-zinc-400 inline-flex items-center gap-1">
+                  <GitBranch className="w-3.5 h-3.5" />
                   {stats.branch}
                 </span>
               )}
@@ -178,9 +183,9 @@ export function ProjectStatistics({
           </div>
         </div>
 
-        <div className="flex items-center space-x-2">
+        <div className="flex items-center space-x-2.5">
           {lastUpdated && (
-            <span className="text-[11px] text-zinc-400 font-mono hidden md:inline">
+            <span className="text-xs text-zinc-400 font-mono hidden md:inline tabular-nums">
               {isPt ? "Atualizado: " : "Updated: "}
               {lastUpdated.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
             </span>
@@ -218,7 +223,7 @@ export function ProjectStatistics({
       {/* Main Metric Cards Grid (Lines of Code, Total Commits, Active Contributors) */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {/* Metric 1: Lines of Code */}
-        <div className="p-4 sm:p-5 rounded-xl border border-zinc-200/70 dark:border-zinc-800/80 bg-zinc-50/40 dark:bg-zinc-900/40 flex flex-col justify-between space-y-4 hover:border-zinc-300 dark:hover:border-zinc-750 transition-colors group">
+        <StaggerCard index={0} className="p-4 sm:p-5 rounded-xl border border-zinc-200/70 dark:border-zinc-800/80 bg-zinc-50/40 dark:bg-zinc-900/40 flex flex-col justify-between space-y-4 hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors group">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
               {isPt ? "Linhas de Código" : "Lines of Code"}
@@ -231,25 +236,31 @@ export function ProjectStatistics({
           <div>
             <div className="flex items-baseline space-x-2">
               {loading && !stats ? (
-                <div className="h-8 w-24 bg-zinc-200 dark:bg-zinc-800 rounded animate-pulse" />
+                <div className="h-9 w-24 after-skeleton rounded" />
               ) : (
-                <span className="text-2xl sm:text-3xl font-bold font-mono tracking-tight text-zinc-950 dark:text-zinc-50">
-                  {(stats?.linesOfCode || 0).toLocaleString()}
-                </span>
+                <AnimatedNumber
+                  value={stats?.linesOfCode || 0}
+                  className="text-3xl sm:text-4xl font-semibold font-mono tracking-tight text-zinc-950 dark:text-zinc-50"
+                />
               )}
               <span className="text-xs font-mono text-zinc-400">LOC</span>
             </div>
-            <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
+            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1.5 leading-relaxed tabular-nums">
               {isPt
-                ? `Rastreado em ~${stats?.fileCount || 14} módulos e arquivos de origem`
-                : `Observed across ~${stats?.fileCount || 14} source modules`}
+                ? `Rastreado em ${stats?.fileCount ?? stats?.architectureNodes ?? 0} módulos e arquivos de origem`
+                : `Observed across ${stats?.fileCount ?? stats?.architectureNodes ?? 0} source modules`}
             </p>
           </div>
 
           {/* Mini language bar indicator */}
           {sortedLanguages.length > 0 && (
             <div className="space-y-1.5 pt-2 border-t border-zinc-200/50 dark:border-zinc-800/60">
-              <div className="flex h-1.5 w-full rounded-full overflow-hidden bg-zinc-200 dark:bg-zinc-800">
+              <motion.div
+                initial={{ scaleX: 0 }}
+                animate={{ scaleX: 1 }}
+                transition={{ duration: 0.45, ease: AFTER_EASE }}
+                className="flex h-1.5 w-full rounded-full overflow-hidden bg-zinc-200 dark:bg-zinc-800 origin-left"
+              >
                 {sortedLanguages.map((lang) => (
                   <div
                     key={lang.name}
@@ -258,8 +269,8 @@ export function ProjectStatistics({
                     title={`${lang.name}: ${lang.percentage}%`}
                   />
                 ))}
-              </div>
-              <div className="flex items-center justify-between text-[10px] text-zinc-400 font-mono">
+              </motion.div>
+              <div className="flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400 font-mono">
                 <span className="flex items-center gap-1">
                   <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: getLanguageColor(sortedLanguages[0]?.name) }} />
                   <span>{sortedLanguages[0]?.name || "Code"} ({sortedLanguages[0]?.percentage}%)</span>
@@ -273,12 +284,12 @@ export function ProjectStatistics({
               </div>
             </div>
           )}
-        </div>
+        </StaggerCard>
 
         {/* Metric 2: Total Commits */}
-        <div className="p-4 sm:p-5 rounded-xl border border-zinc-200/70 dark:border-zinc-800/80 bg-zinc-50/40 dark:bg-zinc-900/40 flex flex-col justify-between space-y-4 hover:border-zinc-300 dark:hover:border-zinc-750 transition-colors group">
+        <StaggerCard index={1} className="p-4 sm:p-5 rounded-xl border border-zinc-200/70 dark:border-zinc-800/80 bg-zinc-50/40 dark:bg-zinc-900/40 flex flex-col justify-between space-y-4 hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors group">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+            <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
               {isPt ? "Total de Commits" : "Total Commits"}
             </span>
             <div className="w-8 h-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
@@ -289,26 +300,27 @@ export function ProjectStatistics({
           <div>
             <div className="flex items-baseline space-x-2">
               {loading && !stats ? (
-                <div className="h-8 w-20 bg-zinc-200 dark:bg-zinc-800 rounded animate-pulse" />
+                <div className="h-9 w-20 after-skeleton rounded" />
               ) : (
-                <span className="text-2xl sm:text-3xl font-bold font-mono tracking-tight text-zinc-950 dark:text-zinc-50">
-                  {(stats?.totalCommits || 0).toLocaleString()}
-                </span>
+                <AnimatedNumber
+                  value={stats?.totalCommits || 0}
+                  className="text-3xl sm:text-4xl font-semibold font-mono tracking-tight text-zinc-950 dark:text-zinc-50"
+                />
               )}
               <span className="text-xs font-mono text-zinc-400">
                 {isPt ? "commits" : "commits"}
               </span>
             </div>
-            <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
+            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1.5 leading-relaxed">
               {isPt
                 ? "Histórico registrado no livro-razão e branch de desenvolvimento"
                 : "Continuous evolutionary history recorded on active branch"}
             </p>
           </div>
 
-          <div className="pt-2 border-t border-zinc-200/50 dark:border-zinc-800/60 flex items-center justify-between text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
+          <div className="pt-2 border-t border-zinc-200/50 dark:border-zinc-800/60 flex items-center justify-between text-xs font-mono text-zinc-500 dark:text-zinc-400">
             <span className="inline-flex items-center gap-1">
-              <Calendar className="w-3 h-3 text-zinc-400" />
+              <Calendar className="w-3.5 h-3.5 text-zinc-400" />
               {isPt ? "Última atividade: " : "Last activity: "}
             </span>
             <span className="text-zinc-700 dark:text-zinc-300">
@@ -317,12 +329,12 @@ export function ProjectStatistics({
                 : (isPt ? "Ativo" : "Active")}
             </span>
           </div>
-        </div>
+        </StaggerCard>
 
         {/* Metric 3: Active Contributors */}
-        <div className="p-4 sm:p-5 rounded-xl border border-zinc-200/70 dark:border-zinc-800/80 bg-zinc-50/40 dark:bg-zinc-900/40 flex flex-col justify-between space-y-4 hover:border-zinc-300 dark:hover:border-zinc-750 transition-colors group">
+        <StaggerCard index={2} className="p-4 sm:p-5 rounded-xl border border-zinc-200/70 dark:border-zinc-800/80 bg-zinc-50/40 dark:bg-zinc-900/40 flex flex-col justify-between space-y-4 hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors group">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+            <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
               {isPt ? "Contribuidores Ativos" : "Active Contributors"}
             </span>
             <div className="w-8 h-8 rounded-lg bg-sky-50 dark:bg-sky-950/40 text-sky-600 dark:text-sky-400 flex items-center justify-center">
@@ -333,33 +345,34 @@ export function ProjectStatistics({
           <div>
             <div className="flex items-baseline space-x-2">
               {loading && !stats ? (
-                <div className="h-8 w-16 bg-zinc-200 dark:bg-zinc-800 rounded animate-pulse" />
+                <div className="h-9 w-16 after-skeleton rounded" />
               ) : (
-                <span className="text-2xl sm:text-3xl font-bold font-mono tracking-tight text-zinc-950 dark:text-zinc-50">
-                  {(stats?.activeContributors || 1).toLocaleString()}
-                </span>
+                <AnimatedNumber
+                  value={stats?.activeContributors ?? 0}
+                  className="text-3xl sm:text-4xl font-semibold font-mono tabular-nums tracking-tight text-zinc-950 dark:text-zinc-50"
+                />
               )}
               <span className="text-xs font-mono text-zinc-400">
                 {isPt ? "autores" : "authors"}
               </span>
             </div>
-            <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
+            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1.5 leading-relaxed">
               {isPt
                 ? "Engenheiros com contribuições ativas em código e revisões"
                 : "Engineers driving commits, reviews, and architecture drift"}
             </p>
           </div>
 
-          {/* Top contributor avatar stack or pill */}
-          <div className="pt-2 border-t border-zinc-200/50 dark:border-zinc-800/60 flex items-center justify-between">
+          {/* Top contributor avatar stack */}
+          <div className="pt-2.5 border-t border-zinc-200/50 dark:border-zinc-800/60 flex items-center justify-between">
             {stats?.contributors && stats.contributors.length > 0 ? (
-              <div className="flex items-center space-x-1.5 overflow-hidden">
+              <div className="flex items-center space-x-2 overflow-hidden">
                 <div className="flex -space-x-1.5">
                   {stats.contributors.slice(0, 3).map((c, i) => (
                     <div
                       key={c.name + i}
                       title={`${c.name} (${c.contributions} ${isPt ? "ações" : "contributions"})`}
-                      className="w-5 h-5 rounded-full ring-2 ring-white dark:ring-zinc-900 bg-zinc-200 dark:bg-zinc-700 flex items-center justify-center text-[9px] font-semibold text-zinc-700 dark:text-zinc-200"
+                      className="w-5 h-5 rounded-full ring-2 ring-white dark:ring-zinc-900 bg-zinc-200 dark:bg-zinc-700 flex items-center justify-center text-[10px] font-semibold text-zinc-700 dark:text-zinc-200"
                     >
                       {c.avatarUrl ? (
                         <img src={c.avatarUrl} alt={c.name} className="w-full h-full rounded-full object-cover" />
@@ -369,13 +382,13 @@ export function ProjectStatistics({
                     </div>
                   ))}
                 </div>
-                <span className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate max-w-[130px]">
+                <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400 truncate max-w-[140px]">
                   {stats.contributors[0]?.name}
                   {stats.contributors.length > 1 && ` +${stats.contributors.length - 1}`}
                 </span>
               </div>
             ) : (
-              <span className="text-[11px] font-mono text-zinc-400">
+              <span className="text-xs font-mono text-zinc-400">
                 {isPt ? "Equipe monitorada" : "Monitored team"}
               </span>
             )}
@@ -384,58 +397,58 @@ export function ProjectStatistics({
               <button
                 type="button"
                 onClick={() => onNavigate("repository")}
-                className="text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-zinc-100 inline-flex items-center gap-0.5 cursor-pointer"
+                className="text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-zinc-100 inline-flex items-center gap-0.5 cursor-pointer"
               >
                 <span>{isPt ? "Ver" : "View"}</span>
-                <ChevronRight className="w-3 h-3" />
+                <ChevronRight className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
-        </div>
+        </StaggerCard>
       </div>
 
       {/* Auxiliary Telemetry Details (Architecture Nodes, Open Issues, Stars) */}
       {!compact && stats && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
-          <div className="p-3 rounded-xl border border-zinc-100 dark:border-zinc-800/60 bg-zinc-50/30 dark:bg-zinc-900/20">
-            <div className="flex items-center space-x-1.5 text-zinc-400 text-[11px]">
+          <StaggerCard index={0} hoverLift={false} className="p-4 rounded-xl border border-zinc-100 dark:border-zinc-800/60 bg-zinc-50/30 dark:bg-zinc-900/20">
+            <div className="flex items-center space-x-1.5 text-zinc-500 dark:text-zinc-400 text-xs">
               <Layers className="w-3.5 h-3.5" />
               <span>{isPt ? "Nós Arquiteturais" : "Architecture Nodes"}</span>
             </div>
-            <div className="mt-1 text-base font-semibold font-mono text-zinc-900 dark:text-zinc-100">
-              {stats.architectureNodes ?? 0}
+            <div className="mt-1.5 text-xl font-semibold font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
+              <AnimatedNumber value={stats.architectureNodes ?? 0} />
             </div>
-          </div>
+          </StaggerCard>
 
-          <div className="p-3 rounded-xl border border-zinc-100 dark:border-zinc-800/60 bg-zinc-50/30 dark:bg-zinc-900/20">
-            <div className="flex items-center space-x-1.5 text-zinc-400 text-[11px]">
+          <StaggerCard index={1} hoverLift={false} className="p-4 rounded-xl border border-zinc-100 dark:border-zinc-800/60 bg-zinc-50/30 dark:bg-zinc-900/20">
+            <div className="flex items-center space-x-1.5 text-zinc-500 dark:text-zinc-400 text-xs">
               <Boxes className="w-3.5 h-3.5" />
               <span>{isPt ? "Arestas de Conexão" : "Dependency Edges"}</span>
             </div>
-            <div className="mt-1 text-base font-semibold font-mono text-zinc-900 dark:text-zinc-100">
-              {stats.architectureEdges ?? 0}
+            <div className="mt-1.5 text-xl font-semibold font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
+              <AnimatedNumber value={stats.architectureEdges ?? 0} />
             </div>
-          </div>
+          </StaggerCard>
 
-          <div className="p-3 rounded-xl border border-zinc-100 dark:border-zinc-800/60 bg-zinc-50/30 dark:bg-zinc-900/20">
-            <div className="flex items-center space-x-1.5 text-zinc-400 text-[11px]">
+          <StaggerCard index={2} hoverLift={false} className="p-4 rounded-xl border border-zinc-100 dark:border-zinc-800/60 bg-zinc-50/30 dark:bg-zinc-900/20">
+            <div className="flex items-center space-x-1.5 text-zinc-500 dark:text-zinc-400 text-xs">
               <AlertCircle className="w-3.5 h-3.5" />
               <span>{isPt ? "Issues Abertas" : "Open Issues"}</span>
             </div>
-            <div className="mt-1 text-base font-semibold font-mono text-zinc-900 dark:text-zinc-100">
-              {stats.openIssues ?? 0}
+            <div className="mt-1.5 text-xl font-semibold font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
+              <AnimatedNumber value={stats.openIssues ?? 0} />
             </div>
-          </div>
+          </StaggerCard>
 
-          <div className="p-3 rounded-xl border border-zinc-100 dark:border-zinc-800/60 bg-zinc-50/30 dark:bg-zinc-900/20">
-            <div className="flex items-center space-x-1.5 text-zinc-400 text-[11px]">
+          <StaggerCard index={3} hoverLift={false} className="p-4 rounded-xl border border-zinc-100 dark:border-zinc-800/60 bg-zinc-50/30 dark:bg-zinc-900/20">
+            <div className="flex items-center space-x-1.5 text-zinc-500 dark:text-zinc-400 text-xs">
               <Sparkles className="w-3.5 h-3.5" />
               <span>{isPt ? "Insights Gerados" : "Active Insights"}</span>
             </div>
-            <div className="mt-1 text-base font-semibold font-mono text-zinc-900 dark:text-zinc-100">
-              {stats.insightsCount ?? 0}
+            <div className="mt-1.5 text-xl font-semibold font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
+              <AnimatedNumber value={stats.insightsCount ?? 0} />
             </div>
-          </div>
+          </StaggerCard>
         </div>
       )}
     </div>
