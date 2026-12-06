@@ -1,3 +1,5 @@
+import crypto from "node:crypto";
+
 export type ManifestEcosystem = "rust" | "java";
 
 export interface ManifestDependency {
@@ -317,8 +319,9 @@ function parseVersionCatalog(text: string, manifestPath: string) {
 }
 
 function dependencyNodeId(ecosystem: ManifestEcosystem, key: string): string {
-  const slug = key.toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 70);
-  return "dep_" + ecosystem + "_" + slug;
+  const slug = key.toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 48);
+  const digest = crypto.createHash("sha256").update(ecosystem + ":" + key).digest("hex").slice(0, 12);
+  return "dep_" + ecosystem + "_" + slug + "_" + digest;
 }
 
 function packagePrefixes(groupId: string, artifactId: string): string[] {
