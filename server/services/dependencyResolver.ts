@@ -532,8 +532,8 @@ export function createDependencyResolver(input: ResolverInput) {
     return generic ? [generic] : [];
   }
 
-  function resolve(fromPath: string, specifier: string): DependencyResolution | null {
-    return resolveAll(fromPath, specifier)[0] || null;
+  function resolve(fromPath: string, specifier: string, kind?: string): DependencyResolution | null {
+    return resolveAll(fromPath, specifier, kind)[0] || null;
   }
 
   return { resolve, resolveAll, filePaths: sortedFiles };
