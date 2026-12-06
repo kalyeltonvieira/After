@@ -925,12 +925,14 @@ export function RepositoryPage() {
       item.type === "blob" && (!query || String(item.path).toLowerCase().includes(query))
     );
     const matchedPaths = new Set<string>();
+    const explicitDirectoryPaths = new Set<string>();
     const rows = new Map<string, { path: string; kind: "directory" | "file"; name: string; depth: number }>();
 
     for (const item of sourceItems) {
       if (item.type !== "tree") continue;
       const path = String(item.path || "");
       if (!path || (query && !path.toLowerCase().includes(query))) continue;
+      explicitDirectoryPaths.add(path);
       const parts = path.split("/");
       rows.set(path, {
         path,
@@ -972,7 +974,7 @@ export function RepositoryPage() {
     };
 
     return [...rows.values()]
-      .filter((row) => row.kind === "file" || matchedPaths.has(row.path) || sourceItems.some((item: any) => item.type === "tree" && item.path === row.path))
+      .filter((row) => row.kind === "file" || matchedPaths.has(row.path) || explicitDirectoryPaths.has(row.path))
       .filter((row) => !isHidden(row.path))
       .sort((a, b) => {
         const parentA = a.path.split("/").slice(0, -1).join("/");
@@ -1144,14 +1146,19 @@ export function RepositoryPage() {
             <div className="px-4 pt-4 pb-3 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/80 dark:bg-zinc-900/50">
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-[10px] uppercase tracking-[0.16em] font-semibold text-zinc-400">{isPt ? "Explorador" : "Explorer"}</div>
+                  <div className="text-[10px] uppercase tracking-[0.16em] font-semibold text-zinc-400">{isPt ? "Explorador de arquivos" : "File explorer"}</div>
                   <div className="mt-1 text-xs font-semibold truncate">{currentProject.repository}</div>
+                  <div className="mt-1 flex items-center gap-1.5 text-[9px] text-zinc-500">
+                    <GitBranch className="h-3 w-3" /> {currentProject.branch}
+                    <span className="text-zinc-700">·</span>
+                    {isPt ? "pastas sob demanda" : "folders on demand"}
+                  </div>
                 </div>
-                <span className="shrink-0 rounded-md bg-zinc-200/70 dark:bg-zinc-800 px-1.5 py-1 text-[9px] font-mono text-zinc-500 tabular-nums">{treeFiles.length} {isPt ? "arquivos" : "files"}</span>
+                <span className="shrink-0 rounded-md bg-zinc-200/70 dark:bg-zinc-800 px-1.5 py-1 text-[9px] font-mono text-zinc-500 tabular-nums">{treeFiles.length} {isPt ? "arquivos carregados" : "loaded files"}</span>
               </div>
               <div className="relative mt-3">
                 <Search className="absolute left-3 top-2.5 w-3.5 h-3.5 text-zinc-400" />
-                <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={isPt ? "Filtrar arquivos e pastas…" : "Filter files and folders…"} className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/70 pl-9 pr-3 py-2 text-xs outline-none focus:border-sky-400 dark:focus:border-sky-700" />
+                <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={isPt ? "Filtrar itens carregados…" : "Filter loaded items…"} className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/70 pl-9 pr-3 py-2 text-xs outline-none focus:border-sky-400 dark:focus:border-sky-700" />
               </div>
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-2 overscroll-contain">
@@ -1211,13 +1218,22 @@ export function RepositoryPage() {
                       <div className="flex flex-wrap items-center gap-1 mt-1">
                         {data.file.path.split("/").map((part: string, index: number) => <React.Fragment key={`${part}-${index}`}><span className={`font-mono text-[10px] ${index === data.file.path.split("/").length - 1 ? "text-sky-300" : "text-zinc-500"}`}>{part}</span>{index < data.file.path.split("/").length - 1 && <ChevronRight className="w-3 h-3 text-zinc-700" />}</React.Fragment>)}
                       </div>
-                      <div className="text-[10px] text-zinc-500 mt-1 tabular-nums">{languageFromPath(data.file.path)} · {lineCount} {isPt ? "linhas" : "lines"} · {data.file.size ?? "?"} bytes · {currentProject.branch}</div>
+                      <div className="text-[10px] text-zinc-500 mt-1 tabular-nums">{languageFromPath(data.file.path)} · {lineCount} {isPt ? "linhas" : "lines"} · {Number(data.file.size || 0).toLocaleString()} bytes · {currentProject.branch}</div>
                     </>
                   )}
                 </div>
                 <div className="flex flex-wrap items-center justify-end gap-1.5">
                     <button type="button" onClick={() => void copyFile()} disabled={!data.file?.content} className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-700 text-[11px] text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
                       {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />} {copied ? (isPt ? "Copiado" : "Copied") : (isPt ? "Copiar" : "Copy")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void loadFileHistory()}
+                      disabled={!data.file?.path || fileHistoryLoading}
+                      className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${showFileHistory ? "border-sky-500/60 bg-sky-500/10 text-sky-300" : "border-zinc-700 text-zinc-300 hover:bg-zinc-800"}`}
+                    >
+                      {fileHistoryLoading ? <Loader2 className="w-3 h-3 animate-spin" /> : <Clock3 className="w-3 h-3" />}
+                      {fileHistoryLoading ? (isPt ? "Carregando…" : "Loading…") : showFileHistory ? (isPt ? "Ocultar histórico" : "Hide history") : (isPt ? "Histórico" : "History")}
                     </button>
                     <button
                       type="button"
@@ -1255,7 +1271,12 @@ export function RepositoryPage() {
                 className="h-[min(64vh,720px)] min-h-[360px] overflow-auto overscroll-contain bg-zinc-950"
                 onScroll={(event) => setCodeScrollTop(event.currentTarget.scrollTop)}
               >
-                {data.file?.isBinary ? <BinaryFilePreview file={data.file} isPt={isPt} /> : binaryExtension(data.file?.path || "") === "csv" ? <CsvFilePreview file={data.file} onSave={saveCsv} isPt={isPt} /> : data.file?.content ? (
+                {fileLoading ? (
+                  <div className="flex h-full min-h-[360px] flex-col items-center justify-center gap-3 text-zinc-500">
+                    <Loader2 className="h-5 w-5 animate-spin text-sky-400" />
+                    <span className="text-xs">{isPt ? "Carregando arquivo do GitHub…" : "Loading file from GitHub…"}</span>
+                  </div>
+                ) : data.file?.isBinary ? <BinaryFilePreview file={data.file} isPt={isPt} /> : binaryExtension(data.file?.path || "") === "csv" ? <CsvFilePreview file={data.file} onSave={saveCsv} isPt={isPt} /> : data.file?.content ? (
                   <div className="min-w-max font-mono text-[11px] leading-relaxed text-zinc-100">
                     {showBlame && (
                       <div className="sticky top-0 z-10 flex border-b border-zinc-800 bg-zinc-900/95 backdrop-blur text-[10px] uppercase tracking-wider font-mono text-zinc-400 py-1.5 select-none">
@@ -1367,16 +1388,20 @@ export function RepositoryPage() {
               </div>
             )}
 
-            {data.fileHistory?.length > 0 && (
+            {showFileHistory && (
               <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4">
                 <div className="flex items-center gap-2 text-[11px] uppercase tracking-wider text-zinc-400 font-semibold"><Clock3 className="w-3.5 h-3.5" /> {isPt ? "Histórico do arquivo" : "File history"}</div>
                 <div className="mt-3 space-y-2">
-                  {data.fileHistory.map((commit: any) => (
+                  {data.fileHistory?.length ? data.fileHistory.map((commit: any) => (
                     <button key={commit.sha} type="button" onClick={() => void analyzeChange({ sha: commit.sha, question: "Explain what this commit changed in relation to the selected file and what should be investigated next." })} className="w-full text-left rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-2 hover:bg-zinc-50 dark:hover:bg-zinc-900 cursor-pointer">
                       <div className="text-xs font-medium">{commit.commit?.message?.split("\n")[0] || commit.sha}</div>
                       <div className="mt-1 text-[10px] text-zinc-400">{commit.commit?.author?.name || commit.author?.login || (isPt ? "Desconhecido" : "Unknown")} · {formatDate(commit.commit?.author?.date || commit.commit?.committer?.date, isPt)}</div>
                     </button>
-                  ))}
+                  )) : (
+                    <div className="py-5 text-center text-xs text-zinc-500">
+                      {isPt ? "Nenhum commit encontrado para este arquivo." : "No commits found for this file."}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
