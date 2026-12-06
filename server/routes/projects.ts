@@ -19,7 +19,7 @@ import {
   consumeOAuthState,
 } from "../githubSession.js";
 import { loadProjectContext } from "../projectContext.js";
-import { enqueueIncrementalAnalysis } from "../services/incrementalAnalysis.js";
+import { cancelIncrementalAnalysesForOwner, enqueueIncrementalAnalysis } from "../services/incrementalAnalysis.js";
 import { persistGraphSnapshot } from "../services/graphStore.js";
 import { analyzeSource } from "../services/codeAnalyzer.js";
 import { fileGraphNodeId, symbolGraphNodeId } from "../services/graphIds.js";
@@ -29,6 +29,7 @@ import { createDependencyFingerprint, scanManifestDependencies, type Vulnerabili
 import { buildSecurityScanEffects } from "../services/securityVulnerabilityEffects.js";
 import { buildVulnerabilityScanHistory } from "../services/securityVulnerabilityHistory.js";
 import { calculateImpact } from "../services/graphAnalysis.js";
+import { validateUsername } from "../../src/lib/profileRules.js";
 import {
   parseGitHubRepo,
   sanitizeGitHubRepo,
@@ -73,28 +74,17 @@ async function resolveGitHubToken(
   return persistedToken;
 }
 
-// Validate username format and reserved names
+// Validate the shared username format. Uniqueness is enforced atomically by Postgres on save.
 projectsRouter.get("/validate-username", (req, res) => {
-  const username = String(req.query.username || "").toLowerCase().trim();
-
-  if (!username) {
-    return res.status(400).json({ valid: false, message: "Username cannot be empty" });
-  }
-
-  const regex = /^[a-z0-9_]{3,30}$/;
-  if (!regex.test(username)) {
+  const validation = validateUsername(req.query.username);
+  if (!validation.valid) {
     return res.status(400).json({
       valid: false,
-      message: "Username must be 3-30 characters (lowercase letters, numbers, underscores only)",
+      username: validation.username,
+      message: validation.reason,
     });
   }
-
-  const reserved = ["admin", "root", "after", "support", "system", "api", "auth", "settings", "null", "undefined"];
-  if (reserved.includes(username)) {
-    return res.status(400).json({ valid: false, message: "This username is reserved" });
-  }
-
-  return res.json({ valid: true, username });
+  return res.json({ valid: true, username: validation.username });
 });
 
 // Establish the AFTER GitHub session via OAuth callback.
@@ -1839,6 +1829,84 @@ projectsRouter.patch("/:projectId", requireGitHubUser, async (req: Authenticated
     console.error("PATCH /api/projects/:projectId error:", error);
     return res.status(500).json({ error: error?.message || "Failed to update project." });
   }
+});
+
+// DELETE /api/projects/account - permanently removes the authenticated account and its AFTER data.
+// Keep this route above /:projectId so "account" is not interpreted as a project id.
+projectsRouter.delete("/account", requireGitHubUser, async (req: AuthenticatedRequest, res: Response) => {
+  const ownerId = req.user?.uid;
+  if (!ownerId) return res.status(401).json({ error: "A valid user session is required." });
+
+  const match = (req.headers.authorization || "").match(/^Bearer\s+(.+)$/i);
+  if (!match) return res.status(401).json({ error: "A valid user session is required." });
+
+  const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL ||
+    "https://gwdglanswgrcivskjfza.supabase.co").trim().replace(/\/+$/, "");
+  const publishableKey = (process.env.SUPABASE_PUBLISHABLE_KEY ||
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    "sb_publishable_m_Qnph80z_bDsTMYzW6a3Q_XaicxbSb").trim();
+
+  let deletionResponse: Awaited<ReturnType<typeof fetch>>;
+  let deletionResult: Record<string, unknown>;
+  try {
+    deletionResponse = await fetch(`${supabaseUrl}/functions/v1/delete-account`, {
+      method: "POST",
+      headers: {
+        apikey: publishableKey,
+        Authorization: `Bearer ${match[1].trim()}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: "{}",
+      signal: AbortSignal.timeout(25_000),
+    });
+    deletionResult = await deletionResponse.json().catch(() => ({})) as Record<string, unknown>;
+  } catch (error: any) {
+    console.error("Supabase account deletion request failed:", error?.message || error);
+    return res.status(502).json({ error: "Account deletion could not be completed." });
+  }
+
+  if (!deletionResponse.ok || deletionResult.deleted !== true) {
+    const status = deletionResponse.status >= 400 && deletionResponse.status < 600
+      ? deletionResponse.status
+      : 502;
+    return res.status(status).json({
+      error: typeof deletionResult.error === "string"
+        ? deletionResult.error
+        : "Supabase could not delete this account.",
+    });
+  }
+
+  // Auth identity and public.profiles are now deleted. Best-effort cleanup of
+  // AFTER's local documents is isolated so a disk issue cannot hide the deletion.
+  let deletedProjects = 0;
+  let localCleanupComplete = true;
+  try {
+    await cancelIncrementalAnalysesForOwner(ownerId);
+    const ownedProjects = await listProjectsByOwner(ownerId);
+    const cleanupResults = await Promise.allSettled(
+      ownedProjects.map((project) => deleteProjectDoc(String(project.id || ""))),
+    );
+    deletedProjects = cleanupResults.filter((result) => result.status === "fulfilled").length;
+    localCleanupComplete = cleanupResults.every((result) => result.status === "fulfilled");
+  } catch (error: any) {
+    localCleanupComplete = false;
+    console.error("Local account data cleanup failed:", error?.message || error);
+  }
+
+  try {
+    const githubCleanupComplete = await revokeGitHubSession(req.cookies?.after_github_session, ownerId);
+    if (!githubCleanupComplete) localCleanupComplete = false;
+  } catch (error: any) {
+    localCleanupComplete = false;
+    console.error("Could not revoke the deleted user's GitHub integration:", error?.message || error);
+  }
+
+  res.clearCookie("after_github_session", { path: "/" });
+  res.clearCookie("after_github_token", { path: "/" });
+
+  return res.json({ deleted: true, localCleanupComplete, deletedProjects });
 });
 
 // DELETE /api/projects/:projectId - Deletes an owned project document

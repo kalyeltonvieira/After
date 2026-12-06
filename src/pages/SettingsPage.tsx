@@ -18,7 +18,7 @@ import { useProject } from "../context/ProjectContext";
 import { useTheme } from "../context/ThemeContext";
 import { useLanguage } from "../context/LanguageContext";
 import { useToast } from "../context/ToastContext";
-import { authenticatedHeaders } from "../lib/api";
+import { validateUsername } from "../lib/profileRules";
 import { Switch } from "../components/Switch";
 import { ThemeMode } from "../types";
 import { getInitialsAvatar } from "../lib/avatar";
@@ -65,7 +65,7 @@ export function SettingsPage() {
   const [displayName, setDisplayName] = useState(profile?.displayName || "");
   const [username, setUsername] = useState(profile?.username || "");
   const [bio, setBio] = useState(profile?.bio || "");
-  const [usernameStatus, setUsernameStatus] = useState<"idle" | "checking" | "available" | "taken" | "invalid">("idle");
+  const [usernameStatus, setUsernameStatus] = useState<"idle" | "valid" | "taken" | "invalid">("idle");
   const [usernameReason, setUsernameReason] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -80,13 +80,6 @@ export function SettingsPage() {
   const [showDeleteAccountConfirm, setShowDeleteAccountConfirm] = useState(false);
 
   useEffect(() => {
-    if (!profile) return;
-    setDisplayName(profile.displayName || "");
-    setUsername(profile.username || "");
-    setBio(profile.bio || "");
-  }, [profile]);
-
-  useEffect(() => {
     const normalized = username.trim().toLowerCase();
     const current = (profile?.username || "").trim().toLowerCase();
     if (!normalized || normalized === current) {
@@ -94,46 +87,40 @@ export function SettingsPage() {
       setUsernameReason(null);
       return;
     }
-    if (normalized.length < 2) {
+
+    const validation = validateUsername(normalized);
+    if (!validation.valid) {
       setUsernameStatus("invalid");
-      setUsernameReason(isPt ? "Mínimo de 2 caracteres." : "Minimum 2 characters.");
+      const messages: Record<string, string> = isPt
+        ? {
+            empty: "Informe um username.",
+            length: "Use de 3 a 30 caracteres.",
+            characters: "Use apenas letras minúsculas, números e sublinhado.",
+            reserved: "Esse username é reservado.",
+          }
+        : {
+            empty: "Enter a username.",
+            length: "Use 3 to 30 characters.",
+            characters: "Use lowercase letters, numbers, and underscores only.",
+            reserved: "This username is reserved.",
+          };
+      setUsernameReason(messages[validation.reasonCode || ""] || validation.reason || "Invalid username.");
       return;
     }
-    let cancelled = false;
-    setUsernameStatus("checking");
-    const timer = window.setTimeout(async () => {
-      try {
-        const res = await fetch(`/api/projects/validate-username?username=${encodeURIComponent(normalized)}`, {
-          credentials: "include",
-          headers: await authenticatedHeaders(),
-        });
-        const body = await res.json().catch(() => ({}));
-        if (cancelled) return;
-        if (body.available === true) {
-          setUsernameStatus("available");
-          setUsernameReason(null);
-        } else {
-          setUsernameStatus(res.ok ? "taken" : "invalid");
-          setUsernameReason(body.reason || (isPt ? "Nome de usuário indisponível." : "Username unavailable."));
-        }
-      } catch {
-        if (!cancelled) {
-          setUsernameStatus("idle");
-          setUsernameReason(null);
-        }
-      }
-    }, 350);
 
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
+    setUsernameStatus("valid");
+    setUsernameReason(isPt
+      ? "Formato válido. A disponibilidade será confirmada ao salvar."
+      : "Valid format. Availability is confirmed when saving.");
   }, [username, profile?.username, isPt]);
 
   const handleProfileSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (usernameStatus === "taken" || usernameStatus === "invalid") {
-      setSaveError(usernameReason || (isPt ? "Escolha um nome de usuário válido." : "Choose a valid username."));
+    const usernameValidation = validateUsername(username);
+    if (!usernameValidation.valid) {
+      setUsernameStatus("invalid");
+      setUsernameReason(usernameValidation.reason || null);
+      setSaveError(usernameReason || usernameValidation.reason || (isPt ? "Escolha um nome de usuário válido." : "Choose a valid username."));
       return;
     }
     setSaving(true);
@@ -150,6 +137,14 @@ export function SettingsPage() {
       toast.success(isPt ? "Perfil atualizado" : "Profile updated");
       setTimeout(() => setSaveSuccess(false), 3000);
     } catch (err: any) {
+      if (err?.code === "USERNAME_TAKEN") {
+        const message = isPt ? "Esse username já está em uso." : "This username is already in use.";
+        setUsernameStatus("taken");
+        setUsernameReason(message);
+        setSaveError(message);
+        toast.error(isPt ? "Username indisponível" : "Username unavailable", message);
+        return;
+      }
       const msg = err?.message || (isPt ? "Falha ao atualizar perfil." : "Failed to update profile");
       setSaveError(msg);
       toast.error(isPt ? "Erro ao salvar perfil" : "Error saving profile", msg);
@@ -335,11 +330,8 @@ export function SettingsPage() {
                   <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
                     {isPt ? "Nome de Usuário" : "Username"}
                   </label>
-                  {usernameStatus === "checking" && (
-                    <span className="text-[10px] font-mono text-zinc-400">{isPt ? "Verificando…" : "Checking…"}</span>
-                  )}
-                  {usernameStatus === "available" && (
-                    <span className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400">{isPt ? "Disponível" : "Available"}</span>
+                  {usernameStatus === "valid" && (
+                    <span className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400">{isPt ? "Formato válido" : "Valid format"}</span>
                   )}
                   {(usernameStatus === "taken" || usernameStatus === "invalid") && (
                     <span className="text-[10px] font-mono text-rose-600 dark:text-rose-400">{usernameReason}</span>
@@ -589,8 +581,8 @@ export function SettingsPage() {
               </h4>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
                 {isPt
-                  ? "Limpa as preferências locais do perfil e encerra a sessão atual."
-                  : "Clears local profile preferences and signs out of the current session."}
+                  ? "Exclui permanentemente sua conta AFTER, o perfil e os projetos e dados vinculados."
+                  : "Permanently deletes your AFTER account, profile, and linked projects and data."}
               </p>
             </div>
             <button
@@ -658,8 +650,8 @@ export function SettingsPage() {
             </h3>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
               {isPt
-                ? "Isso encerrará sua sessão autenticada e removerá seus dados locais de perfil."
-                : "This will clear your local authentication session and user profile preferences."}
+                ? "Esta ação é irreversível: sua conta, perfil, projetos salvos e dados vinculados serão excluídos."
+                : "This is permanent: your account, profile, saved projects, and linked data will be deleted."}
             </p>
             <div className="flex justify-end space-x-2 pt-2">
               <button

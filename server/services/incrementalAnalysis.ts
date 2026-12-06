@@ -27,11 +27,29 @@ const sourceExtensions = /\.(tsx?|jsx?|vue|py|go|rs|java)$/i;
 const ignoredPath = /(^|\/)(node_modules|vendor|dist|build|coverage|\.git|\.cache|venv|__pycache__)(\/|$)/;
 const projectQueues = new Map<string, Promise<void>>();
 const scheduledJobIds = new Set<string>();
+const projectQueueOwners = new Map<string, string>();
+const cancelledOwnerIds = new Set<string>();
 const workerId = `${process.pid}:${crypto.randomUUID()}`;
 const ACTIVE_JOB_STATUSES = new Set(["fetching", "analyzing", "building_graph"]);
 const JOB_LEASE_MS = 2 * 60_000;
 const JOB_HEARTBEAT_MS = 30_000;
 const MAX_JOB_ATTEMPTS = 3;
+
+export async function cancelIncrementalAnalysesForOwner(ownerId: string): Promise<number> {
+  if (!ownerId) return 0;
+  cancelledOwnerIds.add(ownerId);
+  const pending = [...projectQueues.entries()]
+    .filter(([projectId]) => projectQueueOwners.get(projectId) === ownerId)
+    .map(([, task]) => task);
+  await Promise.allSettled(pending);
+  return pending.length;
+}
+
+function assertOwnerNotCancelled(ownerId: string) {
+  if (cancelledOwnerIds.has(ownerId)) {
+    throw new Error("Incremental analysis cancelled because the account is being deleted.");
+  }
+}
 
 function compactAnalysisJobs(jobs: any[]): any[] {
   const active = jobs.filter((job) =>
@@ -70,7 +88,7 @@ export function isRecoverableIncrementalJob(job: Record<string, any>, now = Date
 }
 
 function scheduleIncrementalAnalysis(input: IncrementalInput & { jobId: string }): boolean {
-  if (scheduledJobIds.has(input.jobId)) return false;
+  if (cancelledOwnerIds.has(input.ownerId) || scheduledJobIds.has(input.jobId)) return false;
   scheduledJobIds.add(input.jobId);
 
   const previous = projectQueues.get(input.projectId) || Promise.resolve();
@@ -83,10 +101,14 @@ function scheduleIncrementalAnalysis(input: IncrementalInput & { jobId: string }
     })
     .finally(() => {
       scheduledJobIds.delete(input.jobId);
-      if (projectQueues.get(input.projectId) === task) projectQueues.delete(input.projectId);
+      if (projectQueues.get(input.projectId) === task) {
+        projectQueues.delete(input.projectId);
+        projectQueueOwners.delete(input.projectId);
+      }
     });
 
   projectQueues.set(input.projectId, task);
+  projectQueueOwners.set(input.projectId, input.ownerId);
   return true;
 }
 
@@ -327,14 +349,17 @@ async function renewIncrementalJobLease(projectId: string, jobId: string): Promi
 }
 
 async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string }) {
+  if (cancelledOwnerIds.has(input.ownerId)) return;
   let attemptCount = 0;
   let leaseHeartbeat: ReturnType<typeof setInterval> | null = null;
   try {
     const claimedAttempt = await claimIncrementalJob(input);
     if (!claimedAttempt) return;
     attemptCount = claimedAttempt;
+    assertOwnerNotCancelled(input.ownerId);
 
     leaseHeartbeat = setInterval(() => {
+      if (cancelledOwnerIds.has(input.ownerId)) return;
       void renewIncrementalJobLease(input.projectId, input.jobId).catch((error) => {
         console.warn("Could not renew incremental analysis lease:", error?.message || error);
       });
@@ -616,7 +641,9 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
       return Boolean(nodes.some((node: any) => node.id === edge.from) && nodes.some((node: any) => node.id === edge.to));
     });
 
+    assertOwnerNotCancelled(input.ownerId);
     await setJob(input.projectId, input.jobId, { status: "building_graph", updatedAt: new Date().toISOString() });
+    assertOwnerNotCancelled(input.ownerId);
     await persistGraphSnapshot(input.projectId, nodes, normalizedEdges, "graph-v2");
     const now = new Date().toISOString();
     const update = {
@@ -624,6 +651,7 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
       graphEdges: normalizedEdges,
       updatedAt: now,
     };
+    assertOwnerNotCancelled(input.ownerId);
     await saveProjectDoc(input.projectId, update, { merge: true });
     const memoryEntry = {
       id: `analysis_${input.jobId}`,
@@ -645,6 +673,7 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
     };
     const existingMemory = Array.isArray(project.memoryEntries) ? project.memoryEntries : [];
     const memoryWithAnalysis = [memoryEntry, ...existingMemory.filter((entry: any) => entry.id !== memoryEntry.id)].slice(0, 200);
+    assertOwnerNotCancelled(input.ownerId);
     await saveProjectDoc(input.projectId, {
       graphNodes: nodes,
       graphEdges: normalizedEdges,
@@ -730,6 +759,7 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
         ].slice(0, 100)
       : existingNotifications;
 
+    assertOwnerNotCancelled(input.ownerId);
     await saveProjectDoc(input.projectId, {
       insights: nextInsights,
       notifications: nextNotifications,
@@ -757,6 +787,7 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
       updatedAt: now,
     }, { merge: true });
 
+    assertOwnerNotCancelled(input.ownerId);
     let securityScanSummary = "";
     const securityChangedFiles = [...changed, ...removed];
     if (shouldRunAutomaticDependencySecurityScan(securityChangedFiles)) {
@@ -771,6 +802,7 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
         : " Automatic dependency security scan completed with " + securityResult.findingCount + " finding(s).";
     }
 
+    assertOwnerNotCancelled(input.ownerId);
     await setJob(input.projectId, input.jobId, {
       status: "completed",
       completedAt: now,
@@ -782,7 +814,7 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
       summary: `Reprocessed ${changed.size} changed file(s) and updated the persisted Product Graph.` + securityScanSummary,
     });
   } catch (error: any) {
-    if (attemptCount > 0) {
+    if (attemptCount > 0 && !cancelledOwnerIds.has(input.ownerId)) {
       const now = new Date();
       const retryable = isRetryableAnalysisError(error) && attemptCount < MAX_JOB_ATTEMPTS;
       const retryDelayMs = Math.min(15_000 * (2 ** Math.max(0, attemptCount - 1)), 120_000);

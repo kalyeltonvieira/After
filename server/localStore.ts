@@ -161,9 +161,9 @@ export async function listAllProjects(limit = 500): Promise<Array<Record<string,
   return results;
 }
 
-export async function listProjectsByOwner(ownerId: string): Promise<Array<Record<string, any>>> {
+export async function listProjectsByOwner(ownerId: string, limit = 10_000): Promise<Array<Record<string, any>>> {
   if (!ownerId) return [];
-  const all = await listAllProjects(1000);
+  const all = await listAllProjects(limit);
   return all.filter((project) => project.ownerId === ownerId);
 }
 

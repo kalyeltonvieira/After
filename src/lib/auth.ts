@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { User } from "@supabase/supabase-js";
 import { getInitialsAvatar } from "./avatar";
 import { getSupabaseAccessToken, isSupabaseConfigured, supabase } from "./supabase";
+import { validateUsername } from "./profileRules";
 
 const PASSWORD_RECOVERY_COMPLETED_EVENT = "after-password-recovery-completed";
 
@@ -31,24 +32,55 @@ export interface GitHubAuthUser {
   providers?: string[];
 }
 
+type SupabaseProfile = {
+  id?: string;
+  display_name?: string | null;
+  username?: string | null;
+  avatar_url?: string | null;
+  bio?: string | null;
+  created_at?: string;
+};
+
 function asString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
-/** Maps a Supabase identity to the profile shape already consumed by AFTER. */
-export function mapSupabaseUser(user: User): GitHubAuthUser {
+/** Maps Supabase Auth plus the RLS-protected profile row to AFTER's UI shape. */
+export function mapSupabaseUser(user: User, profile?: SupabaseProfile | null): GitHubAuthUser {
   const metadata = user.user_metadata || {};
   const appMetadata = user.app_metadata || {};
   const emailName = user.email?.split("@")[0];
-  const login = asString(metadata.username) || asString(metadata.user_name) || emailName || user.id.slice(0, 8);
-  const name = asString(metadata.full_name) || asString(metadata.name) || asString(metadata.display_name) || emailName || login;
-  const avatar = asString(metadata.avatar_url) || asString(metadata.picture) || getInitialsAvatar(login);
+  const profileUsername = asString(profile?.username);
+  const metadataUsername = asString(metadata.username) || asString(metadata.user_name);
+  const login = profileUsername || metadataUsername || user.id.slice(0, 8);
+  const name = asString(profile?.display_name) ||
+    asString(metadata.display_name) ||
+    asString(metadata.full_name) ||
+    asString(metadata.name) ||
+    emailName ||
+    login;
+  const avatar = asString(profile?.avatar_url) ||
+    asString(metadata.avatar_url) ||
+    asString(metadata.picture) ||
+    getInitialsAvatar(login);
+
   return {
-    id: user.id, login, username: login, name, email: user.email || null,
-    avatar_url: avatar, html_url: asString(metadata.html_url) || "#", public_repos: 0,
-    bio: asString(metadata.bio) || null,
-    preferences: metadata.preferences && typeof metadata.preferences === "object" ? metadata.preferences as UserPreferences : undefined,
-    uid: user.id, displayName: name, photoURL: avatar, createdAt: user.created_at,
+    id: user.id,
+    login,
+    username: profileUsername || metadataUsername || undefined,
+    name,
+    email: user.email || null,
+    avatar_url: avatar,
+    html_url: asString(metadata.html_url) || "#",
+    public_repos: 0,
+    bio: typeof profile?.bio === "string" ? profile.bio : asString(metadata.bio) || null,
+    preferences: metadata.preferences && typeof metadata.preferences === "object"
+      ? metadata.preferences as UserPreferences
+      : undefined,
+    uid: user.id,
+    displayName: name,
+    photoURL: avatar,
+    createdAt: profile?.created_at || user.created_at,
     providers: Array.isArray(appMetadata.providers) ? appMetadata.providers : [],
   };
 }
@@ -77,28 +109,58 @@ export function useAuth() {
   const [loading, setLoading] = useState(true);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
 
+  const hydrationRevision = useRef(0);
+
   useEffect(() => {
     let active = true;
+
     try {
       localStorage.removeItem("after_github_user");
       localStorage.removeItem("after_github_token");
     } catch {}
 
-    const applySession = async (session: Awaited<ReturnType<typeof supabase.auth.getSession>>["data"]["session"]) => {
+    const applySession = async (session: import("@supabase/supabase-js").Session | null) => {
+      const revision = ++hydrationRevision.current;
       if (!session) {
-        if (active) { setUserState(null); setLoading(false); }
+        if (active && revision === hydrationRevision.current) {
+          setUserState(null);
+          setLoading(false);
+        }
         return;
       }
+
       try {
         const { data, error } = await supabase.auth.getUser(session.access_token);
+        if (!active || revision !== hydrationRevision.current) return;
         if (error || !data.user) {
-          if (active) { setUserState(null); setLoading(false); }
-          await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
+          setUserState(null);
+          setLoading(false);
+          const status = Number((error as { status?: number } | null)?.status || 0);
+          if (status === 401 || status === 403) {
+            await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
+          }
           return;
         }
-        if (active) { setUserState(mapSupabaseUser(data.user)); setLoading(false); }
+
+        // Profile reads are protected by RLS. A temporary profile read failure
+        // must not invalidate an otherwise valid Auth session.
+        const { data: profileRow, error: profileError } = await supabase
+          .from("profiles")
+          .select("id,display_name,username,avatar_url,bio,created_at")
+          .eq("id", data.user.id)
+          .maybeSingle();
+
+        if (!active || revision !== hydrationRevision.current) return;
+        if (profileError) {
+          console.warn("Could not load AFTER user profile:", profileError.message);
+        }
+        setUserState(mapSupabaseUser(data.user, profileRow || null));
+        setLoading(false);
       } catch {
-        if (active) { setUserState(null); setLoading(false); }
+        if (active && revision === hydrationRevision.current) {
+          setUserState(null);
+          setLoading(false);
+        }
       }
     };
 
@@ -106,29 +168,29 @@ export function useAuth() {
     window.addEventListener(PASSWORD_RECOVERY_COMPLETED_EVENT, handlePasswordRecoveryComplete);
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
-      if (event === "INITIAL_SESSION") { void applySession(session); return; }
-      if (event === "PASSWORD_RECOVERY") {
-        setIsPasswordRecovery(true);
-        if (session) setUserState(mapSupabaseUser(session.user));
-        setLoading(false);
-        return;
-      }
+      if (event === "PASSWORD_RECOVERY") setIsPasswordRecovery(true);
+
       if (!session || event === "SIGNED_OUT") {
+        hydrationRevision.current += 1;
         setIsPasswordRecovery(false);
         setUserState(null);
         setLoading(false);
         return;
       }
-      setUserState(mapSupabaseUser(session.user));
-      setLoading(false);
-    });
 
-    void supabase.auth.getSession()
-      .then(({ data, error }) => { if (error) throw error; return applySession(data.session); })
-      .catch(() => { if (active) { setUserState(null); setLoading(false); } });
+      // Never call Supabase APIs from inside onAuthStateChange. Deferring the
+      // profile hydration avoids holding the client's auth lock.
+      const scheduledRevision = ++hydrationRevision.current;
+      queueMicrotask(() => {
+        if (active && scheduledRevision === hydrationRevision.current) {
+          void applySession(session);
+        }
+      });
+    });
 
     return () => {
       active = false;
+      hydrationRevision.current += 1;
       subscription.unsubscribe();
       window.removeEventListener(PASSWORD_RECOVERY_COMPLETED_EVENT, handlePasswordRecoveryComplete);
     };
@@ -209,17 +271,114 @@ export function useAuth() {
   }, []);
 
   const updateUserProfile = useCallback(async (data: Record<string, any>) => {
-    const metadata = {
-      ...data,
-      ...(data.displayName ? { display_name: data.displayName, full_name: data.displayName } : {}),
-      ...(data.photoURL ? { avatar_url: data.photoURL } : {}),
+    if (!user?.uid) throw new Error("You must be signed in to update your profile.");
+
+    const { data: authData, error: authError } = await supabase.auth.getUser();
+    if (authError || !authData.user || authData.user.id !== user.uid) {
+      throw new Error("Your session could not be verified. Sign in again and retry.");
+    }
+
+    const profileChanges: Record<string, string> = {};
+    if (Object.prototype.hasOwnProperty.call(data, "displayName")) {
+      const displayName = String(data.displayName ?? "").trim();
+      if (!displayName || displayName.length > 80) {
+        throw Object.assign(new Error("Display name must contain between 1 and 80 characters."), { code: "PROFILE_INVALID" });
+      }
+      profileChanges.display_name = displayName;
+    }
+
+    if (Object.prototype.hasOwnProperty.call(data, "username")) {
+      const validation = validateUsername(data.username);
+      if (!validation.valid) {
+        throw Object.assign(new Error(validation.reason || "Invalid username."), { code: "USERNAME_INVALID" });
+      }
+      profileChanges.username = validation.username;
+    }
+
+    if (Object.prototype.hasOwnProperty.call(data, "bio")) {
+      const bio = String(data.bio ?? "").trim();
+      if (bio.length > 500) {
+        throw Object.assign(new Error("Bio must be 500 characters or fewer."), { code: "PROFILE_INVALID" });
+      }
+      profileChanges.bio = bio;
+    }
+
+    if (Object.prototype.hasOwnProperty.call(data, "photoURL")) {
+      const photoURL = String(data.photoURL ?? "").trim();
+      if (photoURL.length > 500_000) {
+        throw Object.assign(new Error("Profile image is too large."), { code: "PROFILE_INVALID" });
+      }
+      profileChanges.avatar_url = photoURL;
+    }
+
+    let latestProfile: SupabaseProfile = {
+      id: user.uid,
+      display_name: user.displayName,
+      username: user.username || null,
+      avatar_url: user.photoURL,
+      bio: user.bio || null,
+      created_at: user.createdAt,
     };
-    const { data: updated, error } = await supabase.auth.updateUser({ data: metadata });
-    if (error) throw error;
-    if (updated.user) setUserState(mapSupabaseUser(updated.user));
+
+    if (Object.keys(profileChanges).length > 0) {
+      const { data: savedProfile, error } = await supabase
+        .from("profiles")
+        .upsert({
+          id: user.uid,
+          ...profileChanges,
+          updated_at: new Date().toISOString(),
+        }, { onConflict: "id" })
+        .select("id,display_name,username,avatar_url,bio,created_at")
+        .single();
+
+      if (error) {
+        if (error.code === "23505" && Object.prototype.hasOwnProperty.call(profileChanges, "username")) {
+          throw Object.assign(new Error("This username is already in use."), { code: "USERNAME_TAKEN" });
+        }
+        throw new Error(error.message || "Could not save the profile.");
+      }
+      latestProfile = savedProfile;
+    }
+
+    let authUser: User = authData.user;
+    if (data.preferences && typeof data.preferences === "object") {
+      const { data: updated, error } = await supabase.auth.updateUser({
+        data: { preferences: data.preferences },
+      });
+      if (error) throw error;
+      if (updated.user) authUser = updated.user;
+    }
+
+    setUserState(mapSupabaseUser(authUser, latestProfile));
+  }, [user]);
+
+  const deleteUserAccount = useCallback(async () => {
+    const accessToken = await getSupabaseAccessToken();
+    if (!accessToken) throw new Error("Your session has expired. Sign in again before deleting your account.");
+
+    const response = await fetch("/api/projects/account", {
+      method: "DELETE",
+      credentials: "include",
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || result.deleted !== true) {
+      throw new Error(result.error || "Could not delete your account.");
+    }
+
+    if (result.localCleanupComplete === false) {
+      console.warn("AFTER account deleted, but some local project data could not be removed.");
+    }
+
+    const { error } = await supabase.auth.signOut({ scope: "local" });
+    if (error) throw new Error("Your account was deleted, but this browser could not clear its local session.");
+    try {
+      localStorage.removeItem("after_github_user");
+      localStorage.removeItem("after_github_token");
+    } catch {}
+    return result;
   }, []);
 
-  const deleteUserAccount = signOut;
   const connectGitHub = loginWithGitHub;
   const profile = useMemo(() => user ? {
     id: user.uid, email: user.email || "", displayName: user.displayName || user.name || user.login,

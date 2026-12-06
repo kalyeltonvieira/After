@@ -95,16 +95,23 @@ export function getGitHubToken(sessionId: string | undefined, uid?: string) {
   return null;
 }
 
-export async function revokeGitHubSession(sessionId: string | undefined, uid?: string) {
+export async function revokeGitHubSession(sessionId: string | undefined, uid?: string): Promise<boolean> {
   if (sessionId) sessions.delete(sessionId);
-  if (uid) userSessions.delete(uid);
+  if (uid) {
+    for (const [id, session] of sessions) {
+      if (session.uid === uid) sessions.delete(id);
+    }
+    userSessions.delete(uid);
+  }
   if (uid) {
     try {
       await deleteTokenVaultEntry(uid);
     } catch (error: any) {
       console.warn("Could not remove persisted GitHub token:", error?.message || error);
+      return false;
     }
   }
+  return true;
 }
 
 function encryptionKey(): Buffer {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { requireGitHubUser } from "../server/auth.js";
 import { createGitHubBranch, deleteGitHubBranch } from "../server/services/githubMutations.js";
-import { createEncryptedGitHubTokenCookie, readEncryptedGitHubTokenCookie, createOAuthState, consumeOAuthState } from "../server/githubSession.js";
+import { createEncryptedGitHubTokenCookie, readEncryptedGitHubTokenCookie, createOAuthState, consumeOAuthState, createGitHubSession, getGitHubToken, revokeGitHubSession } from "../server/githubSession.js";
 
 test("Supabase Auth middleware rejects requests without a bearer token", async () => {
   const req = { headers: {}, cookies: {} } as any;
@@ -57,6 +57,20 @@ test("Supabase Auth middleware rejects an invalid token even with a legacy GitHu
     if (originalKey === undefined) delete process.env.SUPABASE_PUBLISHABLE_KEY;
     else process.env.SUPABASE_PUBLISHABLE_KEY = originalKey;
   }
+});
+
+test("account revocation clears every in-memory GitHub session for the Supabase user", async () => {
+  const uid = "account-deletion-session-test";
+  const firstSession = createGitHubSession(uid, "first-github-token");
+  const secondSession = createGitHubSession(uid, "second-github-token");
+
+  assert.equal(getGitHubToken(firstSession, uid), "first-github-token");
+  assert.equal(getGitHubToken(secondSession, uid), "second-github-token");
+
+  await revokeGitHubSession(firstSession, uid);
+
+  assert.equal(getGitHubToken(firstSession, uid), null);
+  assert.equal(getGitHubToken(secondSession, uid), null);
 });
 
 test("encrypted GitHub token cookie round-trips without exposing the token", () => {
