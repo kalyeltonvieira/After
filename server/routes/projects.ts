@@ -25,6 +25,7 @@ import { enqueueIncrementalAnalysis } from "../services/incrementalAnalysis.js";
 import { persistGraphSnapshot } from "../services/graphStore.js";
 import { analyzeSource } from "../services/codeAnalyzer.js";
 import { fileGraphNodeId, symbolGraphNodeId } from "../services/graphIds.js";
+import { createDependencyResolver } from "../services/dependencyResolver.js";
 import { calculateImpact } from "../services/graphAnalysis.js";
 import {
   parseGitHubRepo,
@@ -1084,6 +1085,25 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
       }));
     }
 
+    // Read only repository configuration files needed for deterministic local import resolution.
+    const resolverConfigFiles = new Map<string, string>();
+    const resolverConfigCandidates = fileBlobs.filter((file) =>
+      /(^|\/)(tsconfig[^/]*\.json|jsconfig\.json|package\.json|go\.mod|(?:vite|vitest|webpack|rollup)\.config\.[cm]?[jt]sx?)$/i.test(file.path)
+    );
+    await Promise.all(resolverConfigCandidates.slice(0, 100).map(async (file) => {
+      try {
+        const configData = await getGitBlobContent(owner, repo, file.sha, githubToken || undefined);
+        if (configData?.content && configData.content.length <= 1_000_000) {
+          resolverConfigFiles.set(file.path, configData.content);
+        }
+      } catch {
+        // Missing configuration should reduce resolution coverage, not fail repository analysis.
+      }
+    }));
+    if (packageJson && !resolverConfigFiles.has("package.json")) {
+      resolverConfigFiles.set("package.json", JSON.stringify(packageJson));
+    }
+
     // A. Detect Pages
     const pageFiles = fileBlobs.filter((f) => {
       const p = f.path.toLowerCase();
@@ -1273,11 +1293,13 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
     }
 
     // Symbol extraction: use the shared AST/heuristic analyzer so initial and incremental analysis agree.
+    const sourceAnalyses = new Map<string, ReturnType<typeof analyzeSource>>();
     for (const [filePath, source] of sourceContents) {
       const parentNode = graphNodes.find((node: any) => node.filePath === filePath && !node.parentId);
       if (!parentNode) continue;
 
       const analysis = analyzeSource(filePath, source);
+      sourceAnalyses.set(filePath, analysis);
       for (const symbol of analysis.symbols.slice(0, 24)) {
         const graphType = symbol.type === "variable" && /\.(tsx|jsx)$/i.test(filePath) && /^[A-Z]/.test(symbol.name)
           ? "component"
@@ -1330,35 +1352,42 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
         }
       }
     }
-    const dependencyByName = new Map(graphNodes.filter((n) => n.type === "dependency").map((n) => [n.dependency, n]));
-    const resolveImport = (fromPath: string, specifier: string) => {
-      if (!specifier.startsWith(".")) return null;
-      const base = fromPath.split("/").slice(0, -1).join("/");
-      const raw = `${base}/${specifier}`.replace(/\/\.\//g, "/").replace(/\/\/+/g, "/");
-      const candidates = [raw, `${raw}.ts`, `${raw}.tsx`, `${raw}.js`, `${raw}.jsx`, `${raw}.vue`, `${raw}/index.ts`, `${raw}/index.tsx`, `${raw}/index.js`];
-      return candidates.find((candidate) => nodeByPath.has(candidate)) || null;
-    };
-    for (const [filePath, content] of sourceContents) {
+    const dependencyByName = new Map(graphNodes.filter((n) => n.type === "dependency").map((n) => [String(n.dependency), n]));
+    const dependencyResolver = createDependencyResolver({
+      filePaths: nodeByPath.keys(),
+      dependencies: dependencyByName.keys(),
+      configFiles: resolverConfigFiles,
+    });
+    for (const [filePath] of sourceContents) {
       const from = nodeByPath.get(filePath);
       if (!from) continue;
-      const imports = new Set<string>();
-      const importPatterns = [
-        /(?:import\s+(?:[^;]*?\s+from\s+)?|export\s+[^;]*?\s+from\s+|require\s*\(\s*|from\s+)["']([^"']+)["']/g,
-        /(?:^|\n)\s*(?:from\s+|import\s+)["']([^"']+)["']/g,
-      ];
-      for (const pattern of importPatterns) { let match; while ((match = pattern.exec(content))) imports.add(match[1]); }
-      for (const specifier of imports) {
-        const targetPath = resolveImport(filePath, specifier);
-        if (targetPath) {
-          const target = nodeByPath.get(targetPath);
-          if (target) addGraphEdge({ from: from.id, to: target.id, label: "imports", evidence: `${filePath} imports ${specifier}` });
-        } else {
-          const dep = dependencyByName.get(specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/"));
-          if (dep) addGraphEdge({ from: from.id, to: dep.id, label: "imports", evidence: `${filePath} imports ${specifier}` });
+      const analysis = sourceAnalyses.get(filePath);
+      if (!analysis) continue;
+      for (const imported of analysis.imports) {
+        const resolution = dependencyResolver.resolve(filePath, imported.specifier);
+        if (resolution?.kind === "file") {
+          const target = nodeByPath.get(resolution.path);
+          if (target) {
+            addGraphEdge({
+              from: from.id,
+              to: target.id,
+              label: "imports",
+              evidence: filePath + " " + imported.kind + " " + imported.specifier + " resolved to " + resolution.path + " (" + resolution.via + ")",
+            });
+          }
+        } else if (resolution?.kind === "dependency") {
+          const dependency = dependencyByName.get(resolution.name);
+          if (dependency) {
+            addGraphEdge({
+              from: from.id,
+              to: dependency.id,
+              label: "imports",
+              evidence: filePath + " imports " + imported.specifier + " (" + resolution.name + ")",
+            });
+          }
         }
       }
     }
-
     // 7. Grounded Real Insights based strictly on real files
     const realInsights: any[] = [];
 
