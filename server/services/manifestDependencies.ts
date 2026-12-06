@@ -222,32 +222,33 @@ const GRADLE_CONFIGURATIONS = [
 
 function parseGradle(text: string, manifestPath: string) {
   const dependencies: Array<{ groupId: string; artifactId: string; version: string | null; scope: string; path: string; sourceKind: "gradle" }> = [];
-  const configurationPattern = new RegExp(
-    "\\b(" + GRADLE_CONFIGURATIONS.join("|") + ")\\s*(?:\\(\\s*(['\"])([^'\"]+)\\2\\s*\\)|\\s+(['\"])([^'\"]+)\\4)",
+  const configurations = GRADLE_CONFIGURATIONS.join("|");
+  const kotlinOrGroovyCall = new RegExp(
+    "\\b(" + configurations + ")\\s*\\(\\s*(['\"])([^'\"]+)\\2\\s*\\)",
     "g",
   );
-    "\\b(" + GRADLE_CONFIGURATIONS.join("|") + ")\\s*(?:\\(\\s*(['\\"])([^'\\"\\\\s]+)\\2\\s*\\\\)|\\s+(['\\"])([^'\\"\\\\s]+)\\4)",
+  const groovyStringCall = new RegExp(
+    "\\b(" + configurations + ")\\s+(['\"])([^'\"]+)\\2",
     "g",
   );
-  for (const match of text.matchAll(configurationPattern)) {
-    const coordinate = match[3] || match[5];
+  const addCoordinate = (coordinate: string, scope: string) => {
     const parts = coordinate.split(":");
-    if (parts.length < 2 || !parts[0] || !parts[1]) continue;
+    if (parts.length < 2 || !parts[0] || !parts[1]) return;
     dependencies.push({
       groupId: parts[0],
       artifactId: parts[1],
       version: parts[2] || null,
-      scope: match[1],
+      scope,
       path: manifestPath,
       sourceKind: "gradle",
     });
-  }
+  };
+
+  for (const match of text.matchAll(kotlinOrGroovyCall)) addCoordinate(match[3], match[1]);
+  for (const match of text.matchAll(groovyStringCall)) addCoordinate(match[3], match[1]);
 
   const mapPattern = new RegExp(
-    "\\b(" + GRADLE_CONFIGURATIONS.join("|") + ")\\s*\\(?\\s*group\\s*:\\s*(['\"])([^'\"]+)\\2\\s*,\\s*name\\s*:\\s*(['\"])([^'\"]+)\\4(?:\\s*,\\s*version\\s*:\\s*(['\"])([^'\"]+)\\6)?",
-    "g",
-  );
-    "\\b(" + GRADLE_CONFIGURATIONS.join("|") + ")\\s*\\(?\\s*group\\s*:\\s*(['\\"])([^'\\"]+)\\2\\s*,\\s*name\\s*:\\s*(['\\"])([^'\\"]+)\\4(?:\\s*,\\s*version\\s*:\\s*(['\\"])([^'\\"]+)\\6)?",
+    "\\b(" + configurations + ")\\s*\\(?\\s*group\\s*:\\s*(['\"])([^'\"]+)\\2\\s*,\\s*name\\s*:\\s*(['\"])([^'\"]+)\\4(?:\\s*,\\s*version\\s*:\\s*(['\"])([^'\"]+)\\6)?",
     "g",
   );
   for (const match of text.matchAll(mapPattern)) {
