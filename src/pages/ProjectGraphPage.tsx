@@ -26,6 +26,7 @@ import { useLanguage } from "../context/LanguageContext";
 import { authenticatedHeaders } from "../lib/api";
 import { EmptyState } from "../components/EmptyState";
 import type { GraphEdge, GraphNode, NodeType } from "../types";
+import { buildNodeAdjacency, getViewportEdges, getViewportNodeIds } from "../lib/graphRendering";
 
 type ViewMode = "architecture" | "dependencies" | "files" | "unified";
 type Point = { x: number; y: number };
@@ -92,6 +93,25 @@ export function ProjectGraphPage() {
   const [impact, setImpact] = useState<any>(null);
   const [dragging, setDragging] = useState<{ id: string; start: Point; origin: Point } | null>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
+  const graphCanvasRef = useRef<HTMLCanvasElement>(null);
+  const [viewportSize, setViewportSize] = useState({ width: 1200, height: 720 });
+
+  useEffect(() => {
+    const element = viewportRef.current;
+    if (!element) return;
+    const measure = () => setViewportSize({
+      width: Math.max(1, element.clientWidth),
+      height: Math.max(1, element.clientHeight),
+    });
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
 
   const nodes = useMemo(() => {
     const seen = new Set<string>();
@@ -169,7 +189,11 @@ export function ProjectGraphPage() {
   const [manualPositions, setManualPositions] = useState<Map<string, Point>>(new Map());
   const graphPositions = useMemo(() => new Map([...positions, ...manualPositions]), [positions, manualPositions]);
   const canvasWidth = Math.max(1120, (mode === "dependencies" ? 3 : 5) * 255 + 180);
-  const canvasHeight = Math.max(560, Math.max(1, ...[...graphPositions.values()].map((point) => point.y + 80)));
+  const canvasHeight = useMemo(() => {
+    let maxY = 0;
+    for (const point of graphPositions.values()) maxY = Math.max(maxY, point.y + 80);
+    return Math.max(560, maxY);
+  }, [graphPositions]);
   const unifiedPositions = useMemo(() => {
     const result = new Map<string, Point>();
     const columns: UnifiedEntity["type"][] = ["repository", "code", "dependency", "collaborator", "activity"];
@@ -197,10 +221,23 @@ export function ProjectGraphPage() {
   }, [currentProject?.events, graphEdges, nodes, unifiedEntities, unifiedPositions]);
 
   const visibleEdges = useMemo(() => graphEdges.filter((edge) => graphPositions.has(edge.from) && graphPositions.has(edge.to)), [graphEdges, graphPositions]);
+  const adjacency = useMemo(() => buildNodeAdjacency(visibleEdges), [visibleEdges]);
   const connectedIds = useMemo(() => {
     if (!selectedNode) return new Set(filteredNodes.map((node) => node.id));
-    return new Set([selectedNode.id, ...visibleEdges.filter((edge) => edge.from === selectedNode.id || edge.to === selectedNode.id).flatMap((edge) => [edge.from, edge.to])]);
-  }, [selectedNode, visibleEdges, filteredNodes]);
+    return new Set([selectedNode.id, ...(adjacency.get(selectedNode.id) || [])]);
+  }, [selectedNode?.id, adjacency, filteredNodes]);
+  const viewportNodeIds = useMemo(
+    () => getViewportNodeIds(filteredNodes, graphPositions, viewportSize, pan, zoom),
+    [filteredNodes, graphPositions, viewportSize, pan, zoom],
+  );
+  const renderedNodes = useMemo(
+    () => filteredNodes.filter((node) => viewportNodeIds.has(node.id)),
+    [filteredNodes, viewportNodeIds],
+  );
+  const renderedEdges = useMemo(
+    () => getViewportEdges(visibleEdges, viewportNodeIds),
+    [visibleEdges, viewportNodeIds],
+  );
 
   const resetView = () => { setZoom(0.82); setPan({ x: 0, y: 0 }); setManualPositions(new Map()); };
   const selectNode = (node: GraphNode) => { setSelectedId(node.id); setImpact(null); };
@@ -235,9 +272,20 @@ export function ProjectGraphPage() {
     if ((event.target as Element).closest("[data-graph-node]")) return;
     const start = { x: event.clientX, y: event.clientY };
     const origin = pan;
-    const move = (moveEvent: PointerEvent) => setPan({ x: origin.x + moveEvent.clientX - start.x, y: origin.y + moveEvent.clientY - start.y });
-    const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
-    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+    let latest = origin;
+    let frame = 0;
+    const move = (moveEvent: PointerEvent) => {
+      latest = { x: origin.x + moveEvent.clientX - start.x, y: origin.y + moveEvent.clientY - start.y };
+      if (!frame) frame = window.requestAnimationFrame(() => { setPan(latest); frame = 0; });
+    };
+    const up = () => {
+      if (frame) window.cancelAnimationFrame(frame);
+      setPan(latest);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
   };
   const onNodePointerDown = (event: React.PointerEvent<SVGGElement>, node: GraphNode) => {
     event.stopPropagation();
@@ -246,11 +294,87 @@ export function ProjectGraphPage() {
   };
   useEffect(() => {
     if (!dragging) return;
-    const move = (event: PointerEvent) => setManualPositions((current) => new Map(current).set(dragging.id, { x: dragging.origin.x + (event.clientX - dragging.start.x) / zoom, y: dragging.origin.y + (event.clientY - dragging.start.y) / zoom }));
-    const up = () => setDragging(null);
-    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
-    return () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+    let latest = dragging.origin;
+    let frame = 0;
+    const commit = () => setManualPositions((current) => new Map(current).set(dragging.id, latest));
+    const move = (event: PointerEvent) => {
+      latest = {
+        x: dragging.origin.x + (event.clientX - dragging.start.x) / zoom,
+        y: dragging.origin.y + (event.clientY - dragging.start.y) / zoom,
+      };
+      if (!frame) frame = window.requestAnimationFrame(() => { commit(); frame = 0; });
+    };
+    const up = () => {
+      if (frame) window.cancelAnimationFrame(frame);
+      commit();
+      setDragging(null);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    return () => {
+      if (frame) window.cancelAnimationFrame(frame);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
   }, [dragging, zoom]);
+
+  useEffect(() => {
+    const canvas = graphCanvasRef.current;
+    if (!canvas || viewportSize.width <= 0 || viewportSize.height <= 0) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const pixelWidth = Math.round(viewportSize.width * dpr);
+    const pixelHeight = Math.round(viewportSize.height * dpr);
+    if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+      canvas.width = pixelWidth;
+      canvas.height = pixelHeight;
+    }
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    context.setTransform(dpr, 0, 0, dpr, 0, 0);
+    context.clearRect(0, 0, viewportSize.width, viewportSize.height);
+    if (mode === "unified") return;
+
+    context.save();
+    context.translate(pan.x, pan.y);
+    context.scale(zoom, zoom);
+    context.lineCap = "round";
+    context.lineJoin = "round";
+
+    for (const edge of renderedEdges) {
+      const from = graphPositions.get(edge.from);
+      const to = graphPositions.get(edge.to);
+      if (!from || !to) continue;
+      const highlighted = Boolean(selectedNode && (edge.from === selectedNode.id || edge.to === selectedNode.id));
+      const middleX = (from.x + to.x) / 2;
+      const startY = from.y + 22;
+      const endY = to.y + 22;
+      context.beginPath();
+      context.moveTo(from.x + 72, startY);
+      context.bezierCurveTo(middleX, startY, middleX, endY, to.x - 72, endY);
+      context.strokeStyle = highlighted ? "#38bdf8" : "#64748b";
+      context.globalAlpha = highlighted ? 0.9 : selectedNode ? 0.055 : 0.3;
+      context.lineWidth = highlighted ? 2.4 : 1.1;
+      context.stroke();
+
+      // Small directional arrowheads remain legible without creating SVG nodes per edge.
+      context.beginPath();
+      context.moveTo(to.x - 72, endY);
+      context.lineTo(to.x - 81, endY - 4);
+      context.lineTo(to.x - 81, endY + 4);
+      context.closePath();
+      context.fillStyle = highlighted ? "#38bdf8" : "#64748b";
+      context.fill();
+
+      if (highlighted && zoom >= 0.65) {
+        context.globalAlpha = 0.85;
+        context.fillStyle = "#a1a1aa";
+        context.font = "9px ui-monospace, monospace";
+        context.textAlign = "center";
+        context.fillText(edge.label || "related", middleX, (startY + endY) / 2 - 6);
+      }
+    }
+    context.restore();
+  }, [renderedEdges, graphPositions, selectedNode?.id, viewportSize, pan, zoom, mode]);
 
   if (!currentProject) {
     return (
