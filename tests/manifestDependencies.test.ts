@@ -135,3 +135,37 @@ test("parses Gradle Groovy, Kotlin DSL, map notation, and version catalog aliase
     item.name === "io.ktor:ktor-client-core" && item.version === "2.3.12"
   ));
 });
+
+
+test("uses Maven dependencyManagement versions without treating managed-only entries as dependencies", () => {
+  const dependencies = parseManifestDependencies({
+    "pom.xml": `
+      <project>
+        <dependencyManagement>
+          <dependencies>
+            <dependency>
+              <groupId>org.example</groupId>
+              <artifactId>shared-api</artifactId>
+              <version>4.2.0</version>
+            </dependency>
+            <dependency>
+              <groupId>org.example</groupId>
+              <artifactId>managed-only</artifactId>
+              <version>9.0.0</version>
+            </dependency>
+          </dependencies>
+        </dependencyManagement>
+        <dependencies>
+          <dependency>
+            <groupId>org.example</groupId>
+            <artifactId>shared-api</artifactId>
+          </dependency>
+        </dependencies>
+      </project>
+    `,
+  });
+
+  assert.equal(dependencies.length, 1);
+  assert.equal(dependencies[0].name, "org.example:shared-api");
+  assert.equal(dependencies[0].version, "4.2.0");
+});
