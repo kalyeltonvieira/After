@@ -296,3 +296,78 @@ test("resolves Java static wildcard imports to their declaring class", () => {
     via: "java-import",
   }]);
 });
+
+
+test("resolves Rust imports to Cargo dependencies, including package aliases", () => {
+  const resolver = createDependencyResolver({
+    filePaths: ["src/lib.rs"],
+    externalDependencies: [
+      {
+        id: "dep_rust_tokio",
+        ecosystem: "rust",
+        name: "tokio",
+        dependency: "tokio",
+        packageName: "tokio",
+        version: "1.38",
+        scope: "production",
+        manifestPath: "Cargo.toml",
+        packagePrefixes: ["tokio"],
+        sourceKind: "cargo",
+      },
+      {
+        id: "dep_rust_serde_json",
+        ecosystem: "rust",
+        name: "serde_json",
+        dependency: "json_alias",
+        packageName: "serde_json",
+        version: "1.0",
+        scope: "production",
+        manifestPath: "Cargo.toml",
+        packagePrefixes: ["json_alias", "serde_json"],
+        sourceKind: "cargo",
+      },
+    ],
+  });
+
+  assert.deepEqual(resolver.resolveAll("src/lib.rs", "tokio::runtime::Runtime", "import"), [{
+    kind: "dependency",
+    name: "dep_rust_tokio",
+    via: "manifest",
+  }]);
+  assert.deepEqual(resolver.resolveAll("src/lib.rs", "serde_json::Value", "import"), [{
+    kind: "dependency",
+    name: "dep_rust_serde_json",
+    via: "manifest",
+  }]);
+});
+
+test("resolves Java imports to Maven and Gradle dependencies by package prefix", () => {
+  const resolver = createDependencyResolver({
+    filePaths: ["src/main/java/com/acme/App.java"],
+    externalDependencies: [
+      {
+        id: "dep_java_org_slf4j_slf4j_api",
+        ecosystem: "java",
+        name: "org.slf4j:slf4j-api",
+        dependency: "org.slf4j:slf4j-api",
+        groupId: "org.slf4j",
+        artifactId: "slf4j-api",
+        version: "2.0.13",
+        scope: "compile",
+        manifestPath: "pom.xml",
+        packagePrefixes: ["org.slf4j", "slf4j.api"],
+        sourceKind: "maven",
+      },
+    ],
+  });
+
+  assert.deepEqual(resolver.resolveAll(
+    "src/main/java/com/acme/App.java",
+    "org.slf4j.LoggerFactory",
+    "import",
+  ), [{
+    kind: "dependency",
+    name: "dep_java_org_slf4j_slf4j_api",
+    via: "manifest",
+  }]);
+});
