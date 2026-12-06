@@ -1322,7 +1322,7 @@ export function RepositoryPage() {
                       );
                       const prevBlame = showBlame && index > 0 ? blameForLine(lineNumber - 1) : null;
                       const isRangeHeader = !prevBlame || prevBlame.commit?.oid !== lineBlame?.commit?.oid;
-                      const fileLang = languageFromPath(data.file.path);
+                      const fileLang = codeLanguage;
 
                       return (
                         <div
@@ -1373,7 +1373,7 @@ export function RepositoryPage() {
                             {lineNumber}
                           </span>
                           <code
-                            className={`whitespace-pre px-3 text-[11px] leading-5 language-${fileLang}`}
+                            className={`whitespace-pre px-3 text-[12px] leading-5 language-${fileLang}`}
                             dangerouslySetInnerHTML={{ __html: highlightLine(line, fileLang) }}
                           />
                         </div>
