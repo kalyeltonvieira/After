@@ -6,6 +6,7 @@ import { useAuth } from "./lib/auth";
 import { ProjectProvider, useProject } from "./context/ProjectContext";
 import { ToastProvider } from "./context/ToastContext";
 import { LandingPage } from "./pages/LandingPage";
+import { AuthPage } from "./pages/AuthPage";
 import { GitHubAuthPage } from "./pages/GitHubAuthPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import { ConnectProjectPage } from "./pages/ConnectProjectPage";
@@ -29,7 +30,7 @@ const ArchitectureComparePage = lazy(() => import("./pages/ArchitectureComparePa
 const ExecutiveReportPage = lazy(() => import("./pages/ExecutiveReportPage").then((m) => ({ default: m.ExecutiveReportPage })));
 
 function MainApp() {
-  const { user, loading: authLoading } = useAuth();
+  const { user, loading: authLoading, isPasswordRecovery, signOut } = useAuth();
   const { projects, loadingProjects, currentProject } = useProject();
 
   const [currentView, setCurrentView] = useState<string>("overview");
@@ -80,6 +81,11 @@ function MainApp() {
         </span>
       </div>
     );
+  }
+
+  // Password recovery sessions must complete the reset flow before entering the dashboard.
+  if (isPasswordRecovery) {
+    return <AuthPage initialMode="recovery" onBack={() => { void signOut(); }} />;
   }
 
   // If user is not logged in:
