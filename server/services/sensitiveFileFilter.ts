@@ -80,11 +80,11 @@ const CONTENT_SECRET_PATTERNS = [
   /AIza[0-9A-Za-z_-]{20,}/g,
   /sk-[a-zA-Z0-9]{20,}/g,
   /AKIA[0-9A-Z]{16}/g,
-  /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----[\\s\\S]*?-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----/g,
+  /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----/g,
   /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----/g,
-  /((?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key|password|passwd|authorization)\\s*[:=]\\s*)(["']?)[^\\s"'\\x60,;]{8,}/gi,
-  /(Bearer\\s+)[A-Za-z0-9._~+/-]{16,}/gi,
-  /(\\b[a-z][a-z0-9+.-]*:\\/\\/[^:\\s/@]+:)[^@\\s/]+(@)/gi,
+  /((?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key|password|passwd|authorization)\s*[:=]\s*)(["']?)[^\s"',;]{8,}/gi,
+  /(Bearer\s+)[A-Za-z0-9._~+/-]{16,}/gi,
+  /(\b[a-z][a-z0-9+.-]*:\/\/[^:\s/@]+:)[^@\s/]+(@)/gi,
 ];
 
 /**
@@ -147,15 +147,7 @@ export function redactSecrets(content: string): string {
   if (!content || typeof content !== "string") return "";
   let redacted = content;
   for (const pattern of CONTENT_SECRET_PATTERNS) {
-    redacted = redacted.replace(pattern, (...args: string[]) => {
-      const match = args[0] || "";
-      const prefix = args[1] || "";
-      const suffix = args[3] || "";
-      if (prefix && match.startsWith(prefix)) {
-        return `${prefix}[REDACTED_SECRET]${suffix}`;
-      }
-      return "[REDACTED_SECRET]";
-    });
+    redacted = redacted.replace(pattern, "[REDACTED_SECRET]");
   }
   return redacted;
 }
