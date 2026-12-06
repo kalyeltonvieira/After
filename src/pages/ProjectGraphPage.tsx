@@ -111,7 +111,7 @@ export function ProjectGraphPage() {
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [nodes.length]);
 
   const nodes = useMemo(() => {
     const seen = new Set<string>();
