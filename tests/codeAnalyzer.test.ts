@@ -156,3 +156,17 @@ test("Go scanner finds receiver methods and ignores comments and string literals
   assert.ok(result.imports.some((item) => item.specifier === "net/http"));
   assert.ok((result.symbols.find((symbol) => symbol.name === "Start")?.endLine || 0) > 15);
 });
+
+
+test("TypeScript analyzer records static re-exports and dynamic imports", () => {
+  const source = [
+    "export { useAuth } from './auth/index.js';",
+    "export * from './shared/types.js';",
+    "const loader = import('./lazy/feature.js');",
+  ].join("\n");
+
+  const result = analyzeSource("src/index.ts", source);
+  assert.ok(result.imports.some((item) => item.specifier === "./auth/index.js" && item.kind === "export"));
+  assert.ok(result.imports.some((item) => item.specifier === "./shared/types.js" && item.kind === "export"));
+  assert.ok(result.imports.some((item) => item.specifier === "./lazy/feature.js" && item.kind === "import"));
+});
