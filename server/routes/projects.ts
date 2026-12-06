@@ -1305,6 +1305,7 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
         changesCount: 0,
         dependency: dependency.id,
         dependencyName: dependency.name,
+        dependencyAlias: dependency.ecosystem === "rust" ? dependency.dependency : undefined,
         ecosystem: dependency.ecosystem,
         version: dependency.version,
         dependencyScope: dependency.scope,
