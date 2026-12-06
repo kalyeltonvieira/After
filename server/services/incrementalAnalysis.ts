@@ -141,7 +141,7 @@ async function fetchChangedFiles(owner: string, repo: string, ref: string, paths
     .map((item: any) => String(item.path));
   const configItems = tree.tree.filter((item: any) =>
     item.type === "blob" &&
-    /(^|\/)(tsconfig[^/]*\.json|jsconfig\.json|package\.json|go\.mod|Cargo\.toml|pom\.xml|build\.gradle(?:\.kts)?|libs\.versions\.toml|(?:vite|vitest|webpack|rollup)\.config\.[cm]?[jt]sx?)$/i.test(String(item.path))
+    /(^|\/)(tsconfig[^/]*\.json|jsconfig\.json|package\.json|go\.mod|Cargo\.toml|Cargo\.lock|pom\.xml|build\.gradle(?:\.kts)?|gradle\.lockfile|libs\.versions\.toml|(?:vite|vitest|webpack|rollup)\.config\.[cm]?[jt]sx?)$/i.test(String(item.path))
   ).slice(0, 100);
   await Promise.all(configItems.map(async (item: any) => {
     try {
