@@ -1,0 +1,407 @@
+export type ManifestEcosystem = "rust" | "java";
+
+export interface ManifestDependency {
+  id: string;
+  ecosystem: ManifestEcosystem;
+  name: string;
+  dependency: string;
+  version: string | null;
+  scope: string;
+  manifestPath: string;
+  packageName?: string;
+  groupId?: string;
+  artifactId?: string;
+  packagePrefixes: string[];
+  sourceKind: "cargo" | "maven" | "gradle";
+}
+
+type MutableCargoDependency = {
+  version?: string;
+  package?: string;
+  path?: string;
+  git?: string;
+  workspace?: boolean;
+};
+
+function stripTomlComment(line: string): string {
+  let quote = "";
+  let escaped = false;
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index];
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === quote) quote = "";
+      continue;
+    }
+    if (char === '"' || char === "'") quote = char;
+    else if (char === "#") return line.slice(0, index);
+  }
+  return line;
+}
+
+function splitTomlAssignments(value: string): string[] {
+  const result: string[] = [];
+  let quote = "";
+  let escaped = false;
+  let depth = 0;
+  let start = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const char = value[index];
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === quote) quote = "";
+      continue;
+    }
+    if (char === '"' || char === "'") quote = char;
+    else if (char === "{" || char === "[") depth += 1;
+    else if (char === "}" || char === "]") depth -= 1;
+    else if (char === "," && depth === 0) {
+      result.push(value.slice(start, index).trim());
+      start = index + 1;
+    }
+  }
+  if (value.slice(start).trim()) result.push(value.slice(start).trim());
+  return result;
+}
+
+function unquote(value: string): string {
+  const trimmed = value.trim();
+  if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function parseTomlValue(value: string): string | MutableCargoDependency | boolean | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    const result: MutableCargoDependency = {};
+    for (const part of splitTomlAssignments(trimmed.slice(1, -1))) {
+      const equals = part.indexOf("=");
+      if (equals < 0) continue;
+      const key = part.slice(0, equals).trim();
+      const raw = part.slice(equals + 1).trim();
+      if (key === "workspace") result.workspace = raw === "true";
+      else if (["version", "package", "path", "git"].includes(key)) (result as any)[key] = unquote(raw);
+    }
+    return result;
+  }
+  if (trimmed === "true" || trimmed === "false") return trimmed === "true";
+  return unquote(trimmed);
+}
+
+function parseCargoToml(text: string, manifestPath: string) {
+  const sections = new Map<string, Map<string, string>>();
+  let section = "";
+  let pending = "";
+  const lines = text.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const clean = stripTomlComment(rawLine).trim();
+    if (!clean) continue;
+    if (clean.startsWith("[") && clean.endsWith("]")) {
+      section = clean.replace(/^\[+|\]+$/g, "").trim();
+      pending = "";
+      if (!sections.has(section)) sections.set(section, new Map());
+      continue;
+    }
+
+    pending += (pending ? " " : "") + clean;
+    const opens = (pending.match(/[{[]/g) || []).length;
+    const closes = (pending.match(/[}\]]/g) || []).length;
+    if (opens > closes) continue;
+
+    const equals = pending.indexOf("=");
+    if (equals > 0 && section) {
+      const key = unquote(pending.slice(0, equals).trim());
+      sections.get(section)!.set(key, pending.slice(equals + 1).trim());
+    }
+    pending = "";
+  }
+
+  const workspace = new Map<string, MutableCargoDependency>();
+  for (const [sectionName, entries] of sections) {
+    if (sectionName !== "workspace.dependencies") continue;
+    for (const [name, value] of entries) {
+      const parsed = parseTomlValue(value);
+      workspace.set(name, typeof parsed === "string" ? { version: parsed } : typeof parsed === "object" && parsed ? parsed : {});
+    }
+  }
+
+  const dependencies: Array<{ alias: string; packageName: string; version: string | null; scope: string; path: string; sourceKind: "cargo" }> = [];
+  for (const [sectionName, entries] of sections) {
+    const match = sectionName.match(/(?:^|\.)(dependencies|dev-dependencies|build-dependencies)$/);
+    const tableMatch = sectionName.match(/^(?:target\..+\.)?(dependencies|dev-dependencies|build-dependencies)\.([^.]*)$/);
+    if (!match && !tableMatch) continue;
+    const sectionScope = (match?.[1] || tableMatch?.[1] || "dependencies");
+    const scope = sectionScope === "dev-dependencies" ? "development" : sectionScope === "build-dependencies" ? "build" : "production";
+
+    for (const [alias, value] of entries) {
+      const parsed = parseTomlValue(value);
+      const details: MutableCargoDependency = typeof parsed === "string"
+        ? { version: parsed }
+        : typeof parsed === "object" && parsed ? parsed : {};
+      const inherited = details.workspace ? workspace.get(alias) : undefined;
+      const merged = { ...(inherited || {}), ...details };
+      if (merged.path) continue; // A path dependency is a local crate, not an external package.
+      const packageName = String(merged.package || alias).trim();
+      if (!packageName) continue;
+      dependencies.push({
+        alias,
+        packageName,
+        version: merged.version || (merged.git ? "git" : null),
+        scope,
+        path: manifestPath,
+        sourceKind: "cargo",
+      });
+    }
+
+    if (tableMatch) {
+      const alias = tableMatch[2];
+      const parsed: MutableCargoDependency = {};
+      for (const [key, value] of entries) {
+        if (["version", "package", "path", "git", "workspace"].includes(key)) {
+          const resolved = parseTomlValue(value);
+          (parsed as any)[key] = resolved;
+        }
+      }
+      const merged = { ...(parsed.workspace ? workspace.get(alias) || {} : {}), ...parsed };
+      if (!merged.path) {
+        dependencies.push({
+          alias,
+          packageName: String(merged.package || alias),
+          version: merged.version || (merged.git ? "git" : null),
+          scope,
+          path: manifestPath,
+          sourceKind: "cargo",
+        });
+      }
+    }
+  }
+
+  return dependencies;
+}
+
+function xmlTag(block: string, name: string): string | null {
+  const match = block.match(new RegExp("<" + name + "\\\\s*>([\\\\s\\\\S]*?)</" + name + "\\\\s*>", "i"));
+  return match ? match[1].trim() : null;
+}
+
+function parsePom(text: string, manifestPath: string) {
+  const dependencies: Array<{ groupId: string; artifactId: string; version: string | null; scope: string; path: string; sourceKind: "maven" }> = [];
+  const blocks = text.match(/<dependency(?:\\s[^>]*)?>[\\s\\S]*?<\\/dependency>/gi) || [];
+  for (const block of blocks) {
+    const groupId = xmlTag(block, "groupId");
+    const artifactId = xmlTag(block, "artifactId");
+    if (!groupId || !artifactId) continue;
+    const scope = xmlTag(block, "scope") || "compile";
+    if (xmlTag(block, "optional") === "true") continue;
+    dependencies.push({
+      groupId,
+      artifactId,
+      version: xmlTag(block, "version"),
+      scope,
+      path: manifestPath,
+      sourceKind: "maven",
+    });
+  }
+  return dependencies;
+}
+
+const GRADLE_CONFIGURATIONS = [
+  "api", "implementation", "compileOnly", "runtimeOnly", "compile",
+  "testImplementation", "testCompileOnly", "testRuntimeOnly", "androidTestImplementation",
+  "annotationProcessor", "kapt", "ksp", "classpath", "enforcedPlatform",
+];
+
+function parseGradle(text: string, manifestPath: string) {
+  const dependencies: Array<{ groupId: string; artifactId: string; version: string | null; scope: string; path: string; sourceKind: "gradle" }> = [];
+  const configurationPattern = new RegExp(
+    "\\\\b(" + GRADLE_CONFIGURATIONS.join("|") + ")\\\\s*(?:\\\\(\\\\s*(['\\"])([^'\\"\\\\s]+)\\\\2\\\\s*\\\\)|\\\\s+(['\\"])([^'\\"\\\\s]+)\\\\4)",
+    "g",
+  );
+  for (const match of text.matchAll(configurationPattern)) {
+    const coordinate = match[3] || match[5];
+    const parts = coordinate.split(":");
+    if (parts.length < 2 || !parts[0] || !parts[1]) continue;
+    dependencies.push({
+      groupId: parts[0],
+      artifactId: parts[1],
+      version: parts[2] || null,
+      scope: match[1],
+      path: manifestPath,
+      sourceKind: "gradle",
+    });
+  }
+
+  const mapPattern = new RegExp(
+    "\\\\b(" + GRADLE_CONFIGURATIONS.join("|") + ")\\\\s*\\\\(?\\\\s*group\\\\s*:\\\\s*(['\\"])([^'\\"]+)\\\\2\\\\s*,\\\\s*name\\\\s*:\\\\s*(['\\"])([^'\\"]+)\\\\4(?:\\\\s*,\\\\s*version\\\\s*:\\\\s*(['\\"])([^'\\"]+)\\\\6)?",
+    "g",
+  );
+  for (const match of text.matchAll(mapPattern)) {
+    dependencies.push({
+      groupId: match[3],
+      artifactId: match[5],
+      version: match[7] || null,
+      scope: match[1],
+      path: manifestPath,
+      sourceKind: "gradle",
+    });
+  }
+  return dependencies;
+}
+
+function parseVersionCatalog(text: string, manifestPath: string) {
+  const versions = new Map<string, string>();
+  const dependencies: Array<{ groupId: string; artifactId: string; version: string | null; scope: string; path: string; sourceKind: "gradle" }> = [];
+  let section = "";
+  for (const rawLine of text.split(/\r?\n/)) {
+    const clean = stripTomlComment(rawLine).trim();
+    if (!clean) continue;
+    if (clean.startsWith("[") && clean.endsWith("]")) {
+      section = clean.replace(/^\[+|\]+$/g, "").trim();
+      continue;
+    }
+    if (section !== "versions" && section !== "libraries") continue;
+    const equals = clean.indexOf("=");
+    if (equals < 0) continue;
+    const alias = clean.slice(0, equals).trim();
+    const parsed = parseTomlValue(clean.slice(equals + 1));
+    if (section === "versions") {
+      if (typeof parsed === "string") versions.set(alias, parsed);
+      continue;
+    }
+
+    let groupId = "";
+    let artifactId = "";
+    let version: string | null = null;
+    if (typeof parsed === "string") {
+      const parts = parsed.split(":");
+      groupId = parts[0] || "";
+      artifactId = parts[1] || "";
+      version = parts[2] || null;
+    } else if (parsed && typeof parsed === "object") {
+      const module = (parsed as any).module;
+      const parts = typeof module === "string" ? module.split(":") : [];
+      groupId = parts[0] || "";
+      artifactId = parts[1] || "";
+      version = typeof (parsed as any).version === "string"
+        ? (parsed as any).version
+        : typeof (parsed as any)["version.ref"] === "string"
+          ? versions.get((parsed as any)["version.ref"]) || null
+          : null;
+    }
+    if (groupId && artifactId) dependencies.push({
+      groupId,
+      artifactId,
+      version,
+      scope: "version-catalog",
+      path: manifestPath,
+      sourceKind: "gradle",
+    });
+  }
+  return dependencies;
+}
+
+function dependencyNodeId(ecosystem: ManifestEcosystem, key: string): string {
+  const slug = key.toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 70);
+  return "dep_" + ecosystem + "_" + slug;
+}
+
+function packagePrefixes(groupId: string, artifactId: string): string[] {
+  const prefixes = new Set<string>();
+  if (groupId && /^[A-Za-z_$][A-Za-z0-9_$.]*$/.test(groupId)) prefixes.add(groupId);
+  // Artifact IDs are only a fallback signal; the relationship remains explicitly marked as inferred.
+  const artifactPrefix = artifactId.replace(/[-_]/g, ".");
+  if (artifactPrefix.length >= 4) prefixes.add(artifactPrefix);
+  return [...prefixes].sort((a, b) => b.length - a.length);
+}
+
+export function parseManifestDependencies(
+  configFiles: Map<string, string> | Record<string, string>,
+): ManifestDependency[] {
+  const entries = configFiles instanceof Map ? configFiles : new Map(Object.entries(configFiles));
+  const result: ManifestDependency[] = [];
+
+  for (const [rawPath, text] of entries) {
+    const manifestPath = rawPath.replace(/\\\\/g, "/").replace(/^\\.\\//, "");
+    const basename = manifestPath.split("/").pop()?.toLowerCase() || "";
+    if (basename === "cargo.toml") {
+      for (const dependency of parseCargoToml(text, manifestPath)) {
+        const key = dependency.packageName;
+        result.push({
+          id: dependencyNodeId("rust", key),
+          ecosystem: "rust",
+          name: key,
+          dependency: dependency.alias,
+          packageName: dependency.packageName.replace(/-/g, "_"),
+          version: dependency.version,
+          scope: dependency.scope,
+          manifestPath,
+          packagePrefixes: [dependency.alias.replace(/-/g, "_"), dependency.packageName.replace(/-/g, "_")],
+          sourceKind: "cargo",
+        });
+      }
+    } else if (basename === "pom.xml") {
+      for (const dependency of parsePom(text, manifestPath)) {
+        const key = dependency.groupId + ":" + dependency.artifactId;
+        result.push({
+          id: dependencyNodeId("java", key),
+          ecosystem: "java",
+          name: key,
+          dependency: key,
+          version: dependency.version,
+          scope: dependency.scope,
+          manifestPath,
+          groupId: dependency.groupId,
+          artifactId: dependency.artifactId,
+          packagePrefixes: packagePrefixes(dependency.groupId, dependency.artifactId),
+          sourceKind: "maven",
+        });
+      }
+    } else if (/^build\\.gradle(?:\\.kts)?$/i.test(basename)) {
+      for (const dependency of parseGradle(text, manifestPath)) {
+        const key = dependency.groupId + ":" + dependency.artifactId;
+        result.push({
+          id: dependencyNodeId("java", key),
+          ecosystem: "java",
+          name: key,
+          dependency: key,
+          version: dependency.version,
+          scope: dependency.scope,
+          manifestPath,
+          groupId: dependency.groupId,
+          artifactId: dependency.artifactId,
+          packagePrefixes: packagePrefixes(dependency.groupId, dependency.artifactId),
+          sourceKind: "gradle",
+        });
+      }
+    } else if (/^libs\\.versions\\.toml$/i.test(basename)) {
+      for (const dependency of parseVersionCatalog(text, manifestPath)) {
+        const key = dependency.groupId + ":" + dependency.artifactId;
+        result.push({
+          id: dependencyNodeId("java", key),
+          ecosystem: "java",
+          name: key,
+          dependency: key,
+          version: dependency.version,
+          scope: dependency.scope,
+          manifestPath,
+          groupId: dependency.groupId,
+          artifactId: dependency.artifactId,
+          packagePrefixes: packagePrefixes(dependency.groupId, dependency.artifactId),
+          sourceKind: "gradle",
+        });
+      }
+    }
+  }
+
+  const deduped = new Map<string, ManifestDependency>();
+  for (const dependency of result) {
+    const existing = deduped.get(dependency.id);
+    if (!existing || (!existing.version && dependency.version)) deduped.set(dependency.id, dependency);
+  }
+  return [...deduped.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
