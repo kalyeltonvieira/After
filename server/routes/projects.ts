@@ -28,6 +28,7 @@ import { fileGraphNodeId, symbolGraphNodeId } from "../services/graphIds.js";
 import { createDependencyResolver } from "../services/dependencyResolver.js";
 import { parseManifestDependencies } from "../services/manifestDependencies.js";
 import { createDependencyFingerprint, scanManifestDependencies, type VulnerabilityDependencyInput } from "../services/osvVulnerabilityScanner.js";
+import { buildSecurityScanEffects } from "../services/securityVulnerabilityEffects.js";
 import { calculateImpact } from "../services/graphAnalysis.js";
 import {
   parseGitHubRepo,
@@ -788,11 +789,38 @@ projectsRouter.post("/vulnerabilities/scan", requireGitHubUser, async (req: Auth
       ...report,
       branch: String(context.project.branch || context.project.defaultBranch || "unknown"),
     };
+    const effects = buildSecurityScanEffects({
+      projectId,
+      ownerId: String(context.project.ownerId || req.user?.uid || "github-user"),
+      repository: String(context.project.repository || ""),
+      graphNodes: context.graphNodes,
+      insights: Array.isArray(context.project.insights) ? context.project.insights : context.insights,
+      notifications: Array.isArray(context.project.notifications) ? context.project.notifications : [],
+      previousScan: context.project.vulnerabilityScan || null,
+      scan,
+    });
+    const updatedAt = new Date().toISOString();
+
+    await persistGraphSnapshot(projectId, effects.graphNodes, context.graphEdges, "graph-v2");
     await saveProjectDoc(projectId, {
       vulnerabilityScan: scan,
-      updatedAt: new Date().toISOString(),
+      graphNodes: effects.graphNodes,
+      insights: effects.insights,
+      notifications: effects.notifications,
+      updatedAt,
     }, { merge: true });
-    return res.json({ scan });
+
+    return res.json({
+      scan,
+      project: {
+        graphNodes: effects.graphNodes,
+        insights: effects.insights,
+        notifications: effects.notifications,
+        vulnerabilityScan: scan,
+        updatedAt,
+      },
+      newlyDetectedCount: effects.newlyDetected.length,
+    });
   } catch (error: any) {
     console.error("OSV dependency scan failed:", error?.message || error);
     return res.status(502).json({ error: error?.message || "Could not query OSV.dev for dependency vulnerabilities." });

@@ -208,6 +208,17 @@ export interface GraphNode {
   configKey?: string;
   description?: string;
   lastModified?: string;
+  securityFindingCount?: number;
+  securityHighestSeverity?: VulnerabilitySeverity;
+  securityFindings?: Array<{
+    advisoryId: string;
+    version: string;
+    severity: VulnerabilitySeverity;
+    summary: string;
+    url: string;
+    fixedVersions: string[];
+  }>;
+  securityLastScannedAt?: string;
 }
 
 export interface GraphEdge {

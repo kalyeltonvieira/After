@@ -31,6 +31,7 @@ export function ProductGraphPage() {
     graphNodes,
     graphEdges,
     setSelectedNodeForWhy,
+    setCurrentProject,
     currentProject,
     setAiContext,
     setIsAskAfterOpen,
@@ -94,6 +95,9 @@ export function ProductGraphPage() {
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body?.error || (isPt ? "Falha ao consultar OSV.dev." : "Could not query OSV.dev."));
       setVulnerabilityScan(body.scan || null);
+      if (body.project && currentProject) {
+        setCurrentProject({ ...currentProject, ...body.project });
+      }
     } catch (error: any) {
       setSecurityError(error?.message || (isPt ? "Falha na verificação de segurança." : "Security scan failed."));
     } finally {
@@ -677,6 +681,32 @@ export function ProductGraphPage() {
                         {selectedNode.description}
                       </p>
                     </div>
+
+                    {selectedNode.type === "dependency" && (selectedNode.securityFindingCount || 0) > 0 && (
+                      <div className="rounded-xl border border-amber-200 dark:border-amber-900/70 bg-amber-50/70 dark:bg-amber-950/20 p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-amber-900 dark:text-amber-200">
+                            {isPt ? "Alertas de segurança" : "Security findings"}
+                          </span>
+                          <span className="text-[10px] uppercase font-semibold text-amber-700 dark:text-amber-300">
+                            {selectedNode.securityHighestSeverity}
+                          </span>
+                        </div>
+                        {(selectedNode.securityFindings || []).map((finding) => (
+                          <div key={finding.advisoryId + "-" + finding.version} className="text-xs space-y-1 border-t border-amber-200/70 dark:border-amber-900/50 pt-2 first:border-0 first:pt-0">
+                            <a href={finding.url} target="_blank" rel="noreferrer" className="font-mono text-amber-800 dark:text-amber-200 underline underline-offset-2">
+                              {finding.advisoryId}
+                            </a>
+                            <p className="text-amber-900/90 dark:text-amber-100">{finding.summary}</p>
+                            {finding.fixedVersions.length > 0 && (
+                              <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
+                                {isPt ? "Corrigida em:" : "Fixed in:"} {finding.fixedVersions.join(", ")}
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
 
                     {/* Real Code Location Reference */}
                     {selectedNode.filePath && (
