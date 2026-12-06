@@ -3,7 +3,7 @@ import { isBuiltin } from "node:module";
 import * as ts from "typescript";
 
 export type DependencyResolution =
-  | { kind: "file"; path: string; via: "relative" | "tsconfig-path" | "base-url" | "package-import" | "go-module" }
+  | { kind: "file"; path: string; via: "relative" | "tsconfig-path" | "base-url" | "package-import" | "go-module" | "rust-module" | "java-package" | "java-import" }
   | { kind: "dependency"; name: string; via: "package" }
   | { kind: "builtin"; name: string };
 
@@ -21,6 +21,7 @@ type ResolverInput = {
   filePaths: Iterable<string>;
   dependencies?: Iterable<string>;
   configFiles?: Map<string, string> | Record<string, string>;
+  javaPackages?: Map<string, string> | Record<string, string>;
 };
 
 const SOURCE_EXTENSIONS = [
@@ -167,6 +168,25 @@ export function createDependencyResolver(input: ResolverInput) {
     ? input.configFiles
     : new Map(Object.entries(input.configFiles || {}));
   const scopes = parseConfigScopes(configEntries);
+  const javaPackageEntries = input.javaPackages instanceof Map
+    ? input.javaPackages
+    : new Map(Object.entries(input.javaPackages || {}));
+  const javaFilesByPackage = new Map<string, string[]>();
+  for (const [filePath, packageName] of javaPackageEntries) {
+    const normalizedPath = normalizePath(filePath);
+    if (!fileSet.has(normalizedPath) || !String(packageName || "").trim()) continue;
+    const key = String(packageName).trim();
+    const files = javaFilesByPackage.get(key) || [];
+    files.push(normalizedPath);
+    javaFilesByPackage.set(key, files);
+  }
+  for (const files of javaFilesByPackage.values()) files.sort();
+
+  const cargoDirectories = [...configEntries.keys()]
+    .map(normalizePath)
+    .filter((filePath) => path.posix.basename(filePath).toLowerCase() === "cargo.toml")
+    .map((filePath) => path.posix.dirname(filePath) === "." ? "" : path.posix.dirname(filePath))
+    .sort((a, b) => b.length - a.length);
   const builtins = new Set(["assert", "buffer", "child_process", "crypto", "events", "fs", "http", "https", "module", "os", "path", "process", "querystring", "stream", "timers", "url", "util", "worker_threads", "zlib"]);
 
   function scopesFor(filePath: string): ConfigScope[] {
@@ -212,6 +232,224 @@ export function createDependencyResolver(input: ResolverInput) {
     return packageFiles[0] || null;
   }
 
+
+  function rustModuleDirectory(filePath: string): string {
+    const directory = path.posix.dirname(filePath);
+    const basename = path.posix.basename(filePath);
+    if (/^(mod|lib|main)\.rs$/i.test(basename)) return directory === "." ? "" : directory;
+    return normalizePath(path.posix.join(directory, basename.replace(/\.rs$/i, "")));
+  }
+
+  function findRustModule(baseDirectory: string, parts: string[]): string | null {
+    if (!parts.length) return null;
+    let directory = normalizePath(baseDirectory);
+    for (const part of parts.slice(0, -1)) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(part)) return null;
+      directory = normalizePath(path.posix.join(directory, part));
+    }
+    const leaf = parts[parts.length - 1];
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(leaf)) return null;
+    for (const candidate of [
+      path.posix.join(directory, leaf + ".rs"),
+      path.posix.join(directory, leaf, "mod.rs"),
+    ]) {
+      const normalized = normalizePath(candidate);
+      if (fileSet.has(normalized)) return normalized;
+    }
+    return null;
+  }
+
+  function rustCrateRootFile(filePath: string): string | null {
+    const normalized = normalizePath(filePath);
+    const cargoDirectory = cargoDirectories.find((directory) => isWithinDirectory(normalized, directory));
+    const rootsFor = (directory: string): string[] => {
+      const result = [
+        path.posix.join(directory, "src", "lib.rs"),
+        path.posix.join(directory, "src", "main.rs"),
+        path.posix.join(directory, "lib.rs"),
+        path.posix.join(directory, "main.rs"),
+      ].map(normalizePath);
+      const binPrefix = path.posix.join(directory, "src", "bin") + "/";
+      if (normalized.startsWith(binPrefix)) {
+        const remainder = normalized.slice(binPrefix.length).split("/");
+        const binRoot = remainder.length > 1
+          ? path.posix.join(binPrefix, remainder[0] + ".rs")
+          : path.posix.join(binPrefix, remainder[0]);
+        result.unshift(normalizePath(binRoot));
+      }
+      return result;
+    };
+
+    if (cargoDirectory !== undefined) {
+      const root = rootsFor(cargoDirectory).find((candidate) => fileSet.has(candidate));
+      if (root) return root;
+    }
+
+    let directory = path.posix.dirname(normalized);
+    while (directory && directory !== ".") {
+      for (const candidate of [
+        path.posix.join(directory, "lib.rs"),
+        path.posix.join(directory, "main.rs"),
+      ]) {
+        const normalizedCandidate = normalizePath(candidate);
+        if (fileSet.has(normalizedCandidate)) return normalizedCandidate;
+      }
+      const parent = path.posix.dirname(directory);
+      if (parent === directory) break;
+      directory = parent;
+    }
+
+    const sourceDirectory = normalized.split("/").includes("src")
+      ? normalized.slice(0, normalized.indexOf("src") + 3).replace(/\/$/, "")
+      : "";
+    if (sourceDirectory) {
+      for (const candidate of [
+        path.posix.join(sourceDirectory, "lib.rs"),
+        path.posix.join(sourceDirectory, "main.rs"),
+      ]) {
+        const normalizedCandidate = normalizePath(candidate);
+        if (fileSet.has(normalizedCandidate)) return normalizedCandidate;
+      }
+    }
+    return null;
+  }
+
+  function rustModuleOwnerFile(moduleDirectory: string, crateRoot: string | null): string | null {
+    const normalized = normalizePath(moduleDirectory);
+    if (crateRoot && path.posix.dirname(crateRoot) === normalized) return crateRoot;
+    const basename = path.posix.basename(normalized);
+    const parent = path.posix.dirname(normalized);
+    for (const candidate of [
+      path.posix.join(parent, basename + ".rs"),
+      path.posix.join(parent, basename, "mod.rs"),
+    ]) {
+      const resolved = normalizePath(candidate);
+      if (fileSet.has(resolved)) return resolved;
+    }
+    return null;
+  }
+
+  function resolveRustImport(fromPath: string, specifier: string, kind?: string): DependencyResolution | null {
+    const from = normalizePath(fromPath);
+    if (!from.toLowerCase().endsWith(".rs")) return null;
+    const raw = String(specifier || "").trim();
+    if (!raw) return null;
+
+    if (kind === "module") {
+      const target = findRustModule(rustModuleDirectory(from), [raw]);
+      return target ? { kind: "file", path: target, via: "rust-module" } : null;
+    }
+
+    let value = raw.replace(/^::/, "");
+    const groupStart = value.indexOf("::{");
+    if (groupStart >= 0) value = value.slice(0, groupStart);
+    value = value.replace(/::\*$/, "").replace(/^\{|\}$/g, "").trim();
+    if (!value || value === "crate" || value === "self" || value === "super") {
+      const root = rustCrateRootFile(from);
+      const target = value === "self" ? from : root;
+      return target ? { kind: "file", path: target, via: "rust-module" } : null;
+    }
+
+    const parts = value.split("::").filter(Boolean);
+    if (!parts.length) return null;
+    const crateRoot = rustCrateRootFile(from);
+    const rootDirectory = crateRoot ? path.posix.dirname(crateRoot) : "";
+    let baseDirectory = rootDirectory;
+    let superCount = 0;
+    let usesSelf = false;
+
+    if (parts[0] === "crate") {
+      parts.shift();
+    } else if (parts[0] === "self") {
+      parts.shift();
+      usesSelf = true;
+      baseDirectory = rustModuleDirectory(from);
+    } else {
+      while (parts[0] === "super") {
+        parts.shift();
+        superCount += 1;
+      }
+      if (superCount) {
+        baseDirectory = rustModuleDirectory(from);
+        for (let count = 0; count < superCount; count += 1) {
+          baseDirectory = path.posix.dirname(baseDirectory);
+        }
+      }
+    }
+
+    if (!parts.length) {
+      const target = usesSelf ? from : superCount ? rustModuleOwnerFile(baseDirectory, crateRoot) : crateRoot;
+      return target ? { kind: "file", path: target, via: "rust-module" } : null;
+    }
+
+    for (let length = parts.length; length > 0; length -= 1) {
+      const target = findRustModule(baseDirectory, parts.slice(0, length));
+      if (target) return { kind: "file", path: target, via: "rust-module" };
+    }
+
+    if (parts.length === 1) {
+      const target = usesSelf
+        ? from
+        : superCount
+          ? rustModuleOwnerFile(baseDirectory, crateRoot)
+          : crateRoot;
+      if (target) return { kind: "file", path: target, via: "rust-module" };
+    }
+    return null;
+  }
+
+  function javaFilesInPackage(packageName: string, fromPath: string): string[] {
+    const normalizedPackage = packageName.replace(/\.\*$/, "").replace(/\.$/, "");
+    const indexed = javaFilesByPackage.get(normalizedPackage);
+    if (indexed) return indexed.filter((filePath) => filePath !== normalizePath(fromPath)).slice(0, 25);
+
+    const packageDirectory = normalizedPackage.replace(/\./g, "/");
+    return sortedFiles
+      .filter((filePath) =>
+        filePath.toLowerCase().endsWith(".java") &&
+        (path.posix.dirname(filePath) === packageDirectory ||
+          path.posix.dirname(filePath).endsWith("/" + packageDirectory))
+      )
+      .filter((filePath) => filePath !== normalizePath(fromPath))
+      .slice(0, 25);
+  }
+
+  function resolveJavaImport(fromPath: string, specifier: string, kind?: string): DependencyResolution[] {
+    const from = normalizePath(fromPath);
+    if (!from.toLowerCase().endsWith(".java")) return [];
+    const value = String(specifier || "").trim();
+    if (!value) return [];
+
+    if (kind === "package" || value.endsWith(".*")) {
+      return javaFilesInPackage(value, from).map((filePath) => ({
+        kind: "file" as const,
+        path: filePath,
+        via: "java-package" as const,
+      }));
+    }
+
+    const parts = value.split(".").filter(Boolean);
+    if (kind === "static-import" && parts.length > 1) parts.pop();
+    for (let length = parts.length; length > 0; length -= 1) {
+      const suffix = parts.slice(0, length).join("/") + ".java";
+      const matches = sortedFiles.filter((filePath) =>
+        filePath.toLowerCase().endsWith("/" + suffix.toLowerCase()) ||
+        filePath.toLowerCase() === suffix.toLowerCase()
+      );
+      if (matches.length) {
+        return matches
+          .filter((filePath) => filePath !== from)
+          .slice(0, 10)
+          .map((filePath) => ({
+            kind: "file" as const,
+            path: filePath,
+            via: "java-import" as const,
+          }));
+      }
+    }
+    return [];
+  }
+
   function resolveMappedTargets(scope: ConfigScope, specifier: string, mappings: Alias[], via: "tsconfig-path" | "package-import"): DependencyResolution | null {
     const ordered = [...mappings].sort((a, b) => b.pattern.length - a.pattern.length);
     for (const mapping of ordered) {
@@ -226,7 +464,7 @@ export function createDependencyResolver(input: ResolverInput) {
     return null;
   }
 
-  function resolve(fromPath: string, specifier: string): DependencyResolution | null {
+  function resolveGeneric(fromPath: string, specifier: string): DependencyResolution | null {
     const from = normalizePath(fromPath);
     const value = String(specifier || "").trim();
     if (!value) return null;
@@ -278,5 +516,25 @@ export function createDependencyResolver(input: ResolverInput) {
     return null;
   }
 
-  return { resolve, filePaths: sortedFiles };
+  function resolveAll(fromPath: string, specifier: string, kind?: string): DependencyResolution[] {
+    const from = normalizePath(fromPath);
+    if (from.toLowerCase().endsWith(".rs")) {
+      const rust = resolveRustImport(from, specifier, kind);
+      if (rust) return [rust];
+      if (kind === "module") return [];
+    }
+    if (from.toLowerCase().endsWith(".java")) {
+      const java = resolveJavaImport(from, specifier, kind);
+      if (java.length) return java;
+      if (kind === "package" || String(specifier || "").endsWith(".*")) return [];
+    }
+    const generic = resolveGeneric(fromPath, specifier);
+    return generic ? [generic] : [];
+  }
+
+  function resolve(fromPath: string, specifier: string): DependencyResolution | null {
+    return resolveAll(fromPath, specifier)[0] || null;
+  }
+
+  return { resolve, resolveAll, filePaths: sortedFiles };
 }
