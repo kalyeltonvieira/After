@@ -190,7 +190,7 @@ export function GitHubAuthPage({ onBackToLanding, onComplete }: GitHubAuthPagePr
                       </div>
                       <div className="text-xs text-emerald-400 font-mono flex items-center space-x-1.5 mt-0.5 tabular-nums">
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                        <span>{isPt ? "GitHub Conectado" : "GitHub Connected"}</span>
+                        <span>{isPt ? "Conta AFTER ativa" : "AFTER account active"}</span>
                         <span className="text-zinc-600">·</span>
                         <span className="text-zinc-400">{repos.length} {isPt ? "repositórios" : "repositories"}</span>
                       </div>
