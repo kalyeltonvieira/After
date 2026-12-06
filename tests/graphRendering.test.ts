@@ -31,7 +31,7 @@ test("viewport culling keeps visible nodes and overscan but skips distant nodes"
 test("viewport culling accounts for pan and zoom", () => {
   const nodes = [{ id: "in-view" }, { id: "off-screen" }];
   const positions = new Map([
-    ["in-view", { x: 500, y: 400 }],
+    ["in-view", { x: 600, y: 500 }],
     ["off-screen", { x: 50, y: 50 }],
   ]);
 
