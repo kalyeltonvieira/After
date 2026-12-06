@@ -1,4 +1,4 @@
-import React, { FormEvent, useState } from "react";
+import React, { FormEvent, useEffect, useState } from "react";
 import { motion } from "motion/react";
 import {
   Activity,
@@ -29,6 +29,7 @@ export function AuthPage({
   const {
     signInWithEmail,
     signUpWithEmail,
+    resendSignupConfirmation,
     requestPasswordReset,
     updatePassword,
     completePasswordRecovery,
@@ -43,6 +44,40 @@ export function AuthPage({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [needsConfirmationHelp, setNeedsConfirmationHelp] = useState(false);
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const query = url.searchParams;
+    const fragment = new URLSearchParams(url.hash.replace(/^#/, ""));
+    const errorCode = query.get("error_code") || fragment.get("error_code");
+    const errorType = query.get("error") || fragment.get("error");
+    const errorDescription = query.get("error_description") || fragment.get("error_description");
+
+    if (!errorCode && !errorType) return;
+
+    setMode("signin");
+    if (errorCode === "otp_expired") {
+      setNeedsConfirmationHelp(true);
+      setNotice(isPt
+        ? "O link de confirmação já foi utilizado ou expirou. Tente entrar com seu e-mail e senha. Se sua conta ainda não foi confirmada, solicite outro link abaixo."
+        : "This confirmation link has already been used or has expired. Try signing in with your email and password. If your account is still unconfirmed, request another link below.");
+    } else {
+      setError(errorDescription || (isPt ? "Não foi possível concluir a confirmação do e-mail." : "Email confirmation could not be completed."));
+    }
+
+    for (const key of ["error", "error_code", "error_description", "sb"]) {
+      query.delete(key);
+      fragment.delete(key);
+    }
+    const cleanSearch = query.toString();
+    const cleanHash = fragment.toString();
+    window.history.replaceState(
+      window.history.state,
+      document.title,
+      `${url.pathname}${cleanSearch ? `?${cleanSearch}` : ""}${cleanHash ? `#${cleanHash}` : ""}`,
+    );
+  }, [isPt]);
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -83,6 +118,27 @@ export function AuthPage({
         : "If the address is registered, you will receive password reset instructions.");
     } catch (err: any) {
       setError(err?.message || (isPt ? "Não foi possível enviar o e-mail." : "Could not send the email."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resendConfirmation = async () => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      if (!email.trim()) throw new Error(isPt ? "Informe seu e-mail primeiro." : "Enter your email first.");
+      await resendSignupConfirmation(email);
+      setNeedsConfirmationHelp(false);
+      setNotice(isPt
+        ? "Se sua conta ainda precisar de confirmação, enviaremos um novo link para seu e-mail."
+        : "If your account still needs confirmation, a new link will be sent to your email.");
+    } catch (err: any) {
+      const message = String(err?.message || "");
+      setError(/already confirmed|email.*confirmed|user already registered/i.test(message)
+        ? (isPt ? "Este e-mail já está confirmado. Entre normalmente com sua senha." : "This email is already confirmed. Sign in with your password.")
+        : (message || (isPt ? "Não foi possível reenviar o link." : "Could not resend the confirmation link.")));
     } finally {
       setBusy(false);
     }
@@ -351,6 +407,25 @@ export function AuthPage({
                 {!busy && <ArrowRight className="h-4 w-4" />}
               </button>
             </form>
+
+            {needsConfirmationHelp && mode === "signin" && (
+              <div className="mt-4 rounded-xl border border-indigo-300/15 bg-indigo-300/[0.045] px-4 py-4">
+                <p className="text-[11px] leading-5 text-slate-300">
+                  {isPt
+                    ? "Links de confirmação só podem ser usados uma vez. Se você já confirmou o e-mail, basta entrar. Caso contrário, confira o endereço informado e peça um novo link."
+                    : "Confirmation links can only be used once. If you already confirmed your email, simply sign in. Otherwise, check the address above and request a new link."}
+                </p>
+                <button
+                  type="button"
+                  onClick={resendConfirmation}
+                  disabled={busy || !email.trim() || !isSupabaseConfigured}
+                  className="mt-3 inline-flex items-center gap-2 text-[11px] font-semibold text-[#aab8ff] transition-colors hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {isPt ? "Reenviar link de confirmação" : "Resend confirmation link"}
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
 
             {mode === "recovery" && notice ? (
               <button
