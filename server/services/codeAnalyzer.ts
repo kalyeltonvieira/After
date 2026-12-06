@@ -782,6 +782,55 @@ function rustAnalyze(path: string, source: string): CodeAnalysis {
     }
   };
 
+  const expandUseTree = (start: number, end: number, prefix = ""): string[] => {
+    const expanded: string[] = [];
+    let entryStart = start;
+    let cursor = start;
+    const appendEntry = (entryEnd: number) => {
+      if (entryStart >= entryEnd) return;
+      let groupStart = -1;
+      for (let index = entryStart; index < entryEnd; index += 1) {
+        if (tokens[index].value === "{" && pairs.has(index)) {
+          groupStart = index;
+          break;
+        }
+      }
+      if (groupStart >= 0) {
+        const close = pairs.get(groupStart)!;
+        const groupPrefix = tokens.slice(entryStart, groupStart).map((part) => part.value).join("");
+        expanded.push(...expandUseTree(groupStart + 1, close, prefix + groupPrefix));
+        return;
+      }
+
+      let leafEnd = entryEnd;
+      for (let index = entryStart; index < entryEnd; index += 1) {
+        if (tokens[index].value === "as") {
+          leafEnd = index;
+          break;
+        }
+      }
+      const leaf = tokens.slice(entryStart, leafEnd).map((part) => part.value).join("");
+      if (!leaf) return;
+      const normalizedPrefix = prefix.endsWith("::") ? prefix.slice(0, -2) : prefix;
+      expanded.push(leaf === "self" && prefix ? normalizedPrefix : prefix + leaf);
+    };
+
+    while (cursor <= end) {
+      if (cursor === end || tokens[cursor].value === ",") {
+        appendEntry(cursor);
+        entryStart = cursor + 1;
+        cursor += 1;
+        continue;
+      }
+      if (tokens[cursor].value === "{" && pairs.has(cursor)) {
+        cursor = pairs.get(cursor)! + 1;
+        continue;
+      }
+      cursor += 1;
+    }
+    return expanded;
+  };
+
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
 
@@ -793,7 +842,7 @@ function rustAnalyze(path: string, source: string): CodeAnalysis {
       let end = index + 1;
       while (end < tokens.length && tokens[end].value !== ";") end += 1;
       if (end < tokens.length) {
-        addImport(tokens.slice(index + 1, end).map((part) => part.value).join(""), token.start);
+        for (const specifier of expandUseTree(index + 1, end)) addImport(specifier, token.start);
         index = end;
         continue;
       }
