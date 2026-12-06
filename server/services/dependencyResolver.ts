@@ -361,7 +361,8 @@ export function createDependencyResolver(input: ResolverInput) {
     let superCount = 0;
     let usesSelf = false;
 
-    if (parts[0] === "crate") {
+    const usesCrate = parts[0] === "crate";
+    if (usesCrate) {
       parts.shift();
     } else if (parts[0] === "self") {
       parts.shift();
@@ -390,7 +391,7 @@ export function createDependencyResolver(input: ResolverInput) {
       if (target) return { kind: "file", path: target, via: "rust-module" };
     }
 
-    if (parts.length === 1) {
+    if (parts.length === 1 && (usesCrate || usesSelf || superCount > 0)) {
       const target = usesSelf
         ? from
         : superCount
@@ -530,7 +531,7 @@ export function createDependencyResolver(input: ResolverInput) {
       return externalDependencies
         .filter((dependency) =>
           dependency.ecosystem === "rust" &&
-          dependency.packageName === crate
+          (dependency.packageName === crate || dependency.dependency.replace(/-/g, "_") === crate)
         )
         .map((dependency) => ({ kind: "dependency" as const, name: dependency.id, via: "manifest" as const }));
     }
