@@ -10,7 +10,7 @@ export const aiRouter = Router();
 
 function resolveRequestGitHubToken(req: AuthenticatedRequest): string | undefined {
   const uid = req.user?.uid || "github-user";
-  const sessionToken = getGitHubToken(req.cookies?.after_github_session, uid);
+  const sessionToken = req.githubToken || getGitHubToken(req.cookies?.after_github_session, uid);
   if (sessionToken) return sessionToken;
 
   return undefined;
