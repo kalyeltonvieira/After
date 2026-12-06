@@ -15,8 +15,6 @@ import {
   getPersistentGitHubToken,
   persistGitHubToken,
   revokeGitHubSession,
-  createEncryptedGitHubTokenCookie,
-  readEncryptedGitHubTokenCookie,
   createOAuthState,
   consumeOAuthState,
 } from "../githubSession.js";
@@ -54,50 +52,25 @@ async function resolveGitHubToken(
   req: AuthenticatedRequest,
   res?: Response
 ): Promise<string | null> {
-  const sessionId = req.cookies?.after_github_session;
-  const tokenCookie = req.cookies?.after_github_token;
-
-  // 1. Check live session by cookie directly
-  const liveToken = getGitHubToken(sessionId);
-  if (liveToken) return liveToken;
-
-  // 2. Check encrypted token cookie
-  const cookieToken = readEncryptedGitHubTokenCookie(tokenCookie);
-  if (cookieToken) return cookieToken;
-
-  // 3. Check Authorization header
-  const authHeader = req.headers.authorization || "";
-  const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  if (match) {
-    const raw = match[1].trim().replace(/^["']|["']$/g, "");
-    if (raw.startsWith("gho_") || raw.startsWith("ghp_") || (raw.length >= 30 && !raw.includes("."))) {
-      return raw;
-    }
-  }
-
-  // 4. Persistent token fallback if user UID is present
-  const uid = req.user?.uid || (req.user as any)?.login;
+  const uid = req.user?.uid;
   if (!uid) return null;
 
-  try {
-    const persistedToken = await getPersistentGitHubToken(uid);
-    if (!persistedToken) return null;
+  const activeToken = req.githubToken || getGitHubToken(req.cookies?.after_github_session, uid);
+  if (activeToken) return activeToken;
 
-    if (res && typeof res.cookie === "function") {
-      const newSessionId = createGitHubSession(uid, persistedToken);
-      res.cookie("after_github_session", newSessionId, {
-        httpOnly: true,
-        sameSite: "none",
-        secure: true,
-        maxAge: 7 * 24 * 60 * 60 * 1000,
-        path: "/",
-      });
-    }
-    return persistedToken;
-  } catch (error: any) {
-    console.warn("Could not restore persisted GitHub token:", error?.message || error);
-    return null;
-  }
+  const persistedToken = await getPersistentGitHubToken(uid);
+  if (!persistedToken) return null;
+
+  const sessionId = createGitHubSession(uid, persistedToken);
+  res?.cookie("after_github_session", sessionId, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+    path: "/",
+  });
+  req.githubToken = persistedToken;
+  return persistedToken;
 }
 
 // Validate username format and reserved names
@@ -132,7 +105,7 @@ projectsRouter.get("/github-callback", async (req: express.Request, res: express
   }
 
   const stateRecord = await consumeOAuthState(state);
-  if (!stateRecord) return res.status(400).send("Invalid or expired OAuth state.");
+  if (!stateRecord?.uid || stateRecord.uid === "guest") return res.status(400).send("Invalid or expired OAuth state.");
 
   try {
     const clientId = process.env.GITHUB_CLIENT_ID;
@@ -162,28 +135,22 @@ projectsRouter.get("/github-callback", async (req: express.Request, res: express
     const githubAccessToken = tokenData.access_token;
 
     const githubUser = await getAuthenticatedUser(githubAccessToken);
-    const sessionId = createGitHubSession(githubUser.login, githubAccessToken);
+    const sessionId = createGitHubSession(stateRecord.uid, githubAccessToken);
 
     try {
-      await persistGitHubToken(githubUser.login, githubAccessToken);
+      await persistGitHubToken(stateRecord.uid, githubAccessToken);
     } catch (persistenceError: any) {
       console.warn("GitHub token persistence skipped:", persistenceError?.message || persistenceError);
     }
 
     res.cookie("after_github_session", sessionId, {
       httpOnly: true,
-      sameSite: "none",
-      secure: true,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
       maxAge: 7 * 24 * 60 * 60 * 1000,
       path: "/",
     });
-    res.cookie("after_github_token", createEncryptedGitHubTokenCookie(githubAccessToken), {
-      httpOnly: true,
-      sameSite: "none",
-      secure: true,
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-      path: "/",
-    });
+    res.clearCookie("after_github_token", { path: "/" });
 
     const appOrigin = new URL(
       process.env.APP_URL || `${req.protocol}://${req.get("host")}`
@@ -196,7 +163,6 @@ projectsRouter.get("/github-callback", async (req: express.Request, res: express
         <body>
           <script>
             const user = ${safeUserJson};
-            localStorage.setItem("after_github_user", JSON.stringify(user));
             if (window.opener) {
               window.opener.postMessage(
                 { type: "OAUTH_AUTH_SUCCESS", user },
@@ -218,10 +184,11 @@ projectsRouter.get("/github-callback", async (req: express.Request, res: express
 });
 
 // Construct the GitHub OAuth URL (Public for login)
-projectsRouter.get("/github-auth-url", async (req: express.Request, res: express.Response) => {
+projectsRouter.get("/github-auth-url", requireGitHubUser, async (req: AuthenticatedRequest, res: express.Response) => {
   const clientId = process.env.GITHUB_CLIENT_ID;
   if (!clientId) return res.status(503).json({ error: "GitHub OAuth is not configured on the server." });
-  const state = await createOAuthState("guest");
+  if (!req.user?.uid) return res.status(401).json({ error: "A Supabase user session is required." });
+  const state = await createOAuthState(req.user.uid);
   const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
   const host = req.get('x-forwarded-host') || req.get('host');
   const currentHost = host || 'ais-dev-g6ya6dmrcw76moj3b7zpt7-272061137988.us-west2.run.app';
@@ -232,7 +199,7 @@ projectsRouter.get("/github-auth-url", async (req: express.Request, res: express
 });
 
 // End both browser sessions without disconnecting the persisted GitHub integration.
-projectsRouter.post("/github-session/revoke", async (req: express.Request, res: express.Response) => {
+projectsRouter.post("/github-session/revoke", requireGitHubUser, async (req: AuthenticatedRequest, res: express.Response) => {
   const sessionId = req.cookies?.after_github_session;
   await revokeGitHubSession(sessionId);
   res.clearCookie("after_github_session", { path: "/" });
@@ -241,7 +208,7 @@ projectsRouter.post("/github-session/revoke", async (req: express.Request, res: 
 });
 
 // Get the GitHub identity associated with the server-side session.
-projectsRouter.get("/github-user", async (req: AuthenticatedRequest, res: express.Response) => {
+projectsRouter.get("/github-user", requireGitHubUser, async (req: AuthenticatedRequest, res: express.Response) => {
   const token = await resolveGitHubToken(req, res);
   if (!token) return res.status(401).json({ error: "Connect GitHub first." });
   try {
