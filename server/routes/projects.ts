@@ -26,6 +26,7 @@ import { persistGraphSnapshot } from "../services/graphStore.js";
 import { analyzeSource } from "../services/codeAnalyzer.js";
 import { fileGraphNodeId, symbolGraphNodeId } from "../services/graphIds.js";
 import { createDependencyResolver } from "../services/dependencyResolver.js";
+import { parseManifestDependencies } from "../services/manifestDependencies.js";
 import { calculateImpact } from "../services/graphAnalysis.js";
 import {
   parseGitHubRepo,
@@ -1088,7 +1089,7 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
     // Read only repository configuration files needed for deterministic local import resolution.
     const resolverConfigFiles = new Map<string, string>();
     const resolverConfigCandidates = fileBlobs.filter((file) =>
-      /(^|\/)(tsconfig[^/]*\.json|jsconfig\.json|package\.json|go\.mod|Cargo\.toml|(?:vite|vitest|webpack|rollup)\.config\.[cm]?[jt]sx?)$/i.test(file.path)
+      /(^|\/)(tsconfig[^/]*\.json|jsconfig\.json|package\.json|go\.mod|Cargo\.toml|pom\.xml|build\.gradle(?:\.kts)?|libs\.versions\.toml|(?:vite|vitest|webpack|rollup)\.config\.[cm]?[jt]sx?)$/i.test(file.path)
     );
     await Promise.all(resolverConfigCandidates.slice(0, 100).map(async (file) => {
       try {
@@ -1292,6 +1293,30 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
       }
     }
 
+    // Manifest-declared Rust and Java dependencies become first-class external graph nodes.
+    const manifestDependencies = parseManifestDependencies(resolverConfigFiles);
+    for (const dependency of manifestDependencies) {
+      addGraphNode({
+        id: dependency.id,
+        label: dependency.version ? `${dependency.name}@${dependency.version}` : dependency.name,
+        type: "dependency",
+        category: "external",
+        status: "monitored",
+        changesCount: 0,
+        dependency: dependency.id,
+        dependencyName: dependency.name,
+        ecosystem: dependency.ecosystem,
+        version: dependency.version,
+        dependencyScope: dependency.scope,
+        manifestPath: dependency.manifestPath,
+        filePath: dependency.manifestPath,
+        configKey: dependency.scope,
+        sourceKind: dependency.sourceKind,
+        packagePrefixes: dependency.packagePrefixes,
+        description: `${dependency.ecosystem} dependency declared in ${dependency.manifestPath} (${dependency.scope}).`,
+      });
+    }
+
     // Symbol extraction: use the shared AST/heuristic analyzer so initial and incremental analysis agree.
     const sourceAnalyses = new Map<string, ReturnType<typeof analyzeSource>>();
     for (const [filePath, source] of sourceContents) {
@@ -1301,6 +1326,7 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
       const analysis = analyzeSource(filePath, source);
       if (analysis.packageName) parentNode.packageName = analysis.packageName;
       else delete parentNode.packageName;
+      parentNode.externalImports = analysis.imports.map(({ specifier, kind }) => ({ specifier, kind }));
       sourceAnalyses.set(filePath, analysis);
       for (const symbol of analysis.symbols.slice(0, 24)) {
         const graphType = symbol.type === "variable" && /\.(tsx|jsx)$/i.test(filePath) && /^[A-Z]/.test(symbol.name)
@@ -1364,6 +1390,7 @@ projectsRouter.post("/analyze-repository", requireGitHubUser, async (req: Authen
       dependencies: dependencyByName.keys(),
       configFiles: resolverConfigFiles,
       javaPackages,
+      externalDependencies: manifestDependencies,
     });
     for (const [filePath] of sourceContents) {
       const from = nodeByPath.get(filePath);
