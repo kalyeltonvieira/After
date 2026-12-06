@@ -271,6 +271,8 @@ export function RepositoryPage() {
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set());
   const [loadedTreeDirs, setLoadedTreeDirs] = useState<Set<string>>(new Set());
   const [loadingTreeDirs, setLoadingTreeDirs] = useState<Set<string>>(new Set());
+  const [treeRowLimit, setTreeRowLimit] = useState(600);
+  const codeScrollFrameRef = useRef<number | null>(null);
   const tabLoadIdRef = useRef(0);
   const fileLoadIdRef = useRef(0);
   const [search, setSearch] = useState("");
@@ -429,6 +431,7 @@ export function RepositoryPage() {
     setFileHistoryLoading(false);
     setShowFileHistory(false);
     setSearch("");
+    setTreeRowLimit(600);
     setBlame([]);
     setShowBlame(false);
     setExpandedDirs(new Set());
@@ -551,15 +554,14 @@ export function RepositoryPage() {
   };
 
   useEffect(() => {
-    if (tab === "code" && Array.isArray(data?.tree) && data.tree.length > 0 && !selectedFile) {
-      const preferred =
-        data.tree.find((f: any) => f.path === "README.md" || f.path === "src/App.tsx" || f.path === "package.json") ||
-        data.tree.find((f: any) => !f.path.includes("/")) ||
-        data.tree[0];
-      if (preferred && preferred.path) {
-        void openFile(preferred.path);
-      }
-    }
+    if (tab !== "code" || !Array.isArray(data?.tree) || data.tree.length === 0 || selectedFile) return;
+    const files = data.tree.filter((item: any) => item.type === "blob" && typeof item.path === "string");
+    if (!files.length) return;
+    const preferred =
+      files.find((file: any) => file.path === "README.md" || file.path === "src/App.tsx" || file.path === "package.json") ||
+      files.find((file: any) => !file.path.includes("/")) ||
+      files[0];
+    if (preferred?.path) void openFile(preferred.path);
   }, [tab, data?.tree, selectedFile]);
 
   const switchBranch = async (branch: string) => {
@@ -1004,6 +1006,7 @@ export function RepositoryPage() {
     [data.file?.content]
   );
   const lineCount = codeLines.length;
+  const codeLanguage = data.file?.path ? languageFromPath(data.file.path) : "text";
   const codeLineHeight = 20;
   const codeHeaderHeight = showBlame ? 36 : 0;
   const codeWindow = useMemo(() => {
@@ -1020,6 +1023,7 @@ export function RepositoryPage() {
       bottom: Math.max(0, (codeLines.length - lastVisible) * codeLineHeight),
     };
   }, [codeLines.length, codeHeaderHeight, codeScrollTop]);
+  const visibleTreeRows = useMemo(() => treeRows.slice(0, treeRowLimit), [treeRows, treeRowLimit]);
   const selectedNodeIds = useMemo(
     () => new Set((graphNodes || []).filter((node: any) => node.filePath === data.file?.path).map((node: any) => node.id)),
     [graphNodes, data.file?.path]
@@ -1166,7 +1170,7 @@ export function RepositoryPage() {
               </div>
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-2 overscroll-contain">
-              {treeRows.map((item) => (
+              {visibleTreeRows.map((item) => (
                 item.kind === "directory" ? (
                   <button
                     key={item.path}
@@ -1201,7 +1205,16 @@ export function RepositoryPage() {
                   </button>
                 )
               ))}
-              {treeRows.length === 0 && <p className="p-6 text-center text-xs text-zinc-400">{isPt ? "Nenhum arquivo encontrado." : "No source file matched."}</p>}
+              {treeRows.length === 0 && <p className="p-6 text-center text-xs text-zinc-400">{isPt ? "Nenhum item carregado corresponde à busca." : "No loaded item matches your search."}</p>}
+              {treeRowLimit < treeRows.length && (
+                <button
+                  type="button"
+                  onClick={() => setTreeRowLimit((limit) => Math.min(treeRows.length, limit + 500))}
+                  className="mt-2 w-full rounded-lg border border-zinc-200 px-3 py-2 text-[10px] font-medium text-zinc-500 transition-colors hover:border-zinc-400 hover:text-zinc-900 dark:border-zinc-800 dark:hover:border-zinc-600 dark:hover:text-zinc-100"
+                >
+                  {isPt ? `Carregar mais itens (${treeRows.length - treeRowLimit} restantes)` : `Load more items (${treeRows.length - treeRowLimit} remaining)`}
+                </button>
+              )}
             </div>
           </div>
 
@@ -1273,7 +1286,14 @@ export function RepositoryPage() {
               <div
                 key={data.file?.path || "empty-code-view"}
                 className="h-[min(64vh,720px)] min-h-[360px] overflow-auto overscroll-contain bg-zinc-950"
-                onScroll={(event) => setCodeScrollTop(event.currentTarget.scrollTop)}
+                onScroll={(event) => {
+                  if (codeScrollFrameRef.current !== null) return;
+                  const nextScrollTop = event.currentTarget.scrollTop;
+                  codeScrollFrameRef.current = window.requestAnimationFrame(() => {
+                    codeScrollFrameRef.current = null;
+                    setCodeScrollTop(nextScrollTop);
+                  });
+                }}
               >
                 {fileLoading ? (
                   <div className="flex h-full min-h-[360px] flex-col items-center justify-center gap-3 text-zinc-500">
