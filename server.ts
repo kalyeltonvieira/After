@@ -69,14 +69,30 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
+  let recoveryRunning = false;
+  const recoverAnalysisJobs = async () => {
+    if (recoveryRunning) return;
+    recoveryRunning = true;
+    try {
+      const count = await recoverQueuedIncrementalAnalyses();
+      if (count > 0) console.log(`AFTER resumed ${count} queued or interrupted analysis job(s).`);
+    } catch (error: any) {
+      console.warn("Could not recover analysis jobs:", error?.message || error);
+    } finally {
+      recoveryRunning = false;
+    }
+  };
+
   const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`AFTER server running on http://0.0.0.0:${PORT}`);
-    void recoverQueuedIncrementalAnalyses()
-      .then((count) => {
-        if (count > 0) console.log(`AFTER resumed ${count} queued analysis job(s).`);
-      })
-      .catch((error) => console.warn("Could not recover queued analysis jobs:", error?.message));
+    void recoverAnalysisJobs();
   });
+
+  // Keep looking for retries and jobs whose worker lease expired after a crash.
+  const recoveryTimer = setInterval(() => {
+    void recoverAnalysisJobs();
+  }, 15_000);
+  recoveryTimer.unref?.();
 
   server.on("error", (err: any) => {
     if (err?.code === "EADDRINUSE") {
@@ -88,6 +104,7 @@ async function startServer() {
   });
 
   const shutdown = () => {
+    clearInterval(recoveryTimer);
     server.close(() => process.exit(0));
   };
   process.on("SIGTERM", shutdown);
