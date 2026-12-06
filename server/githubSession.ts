@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import {
+  deleteOAuthStatesForUid,
   deleteTokenVaultEntry,
   getTokenVaultEntry,
   saveOAuthState,
@@ -16,10 +17,29 @@ interface GitHubSession {
 const sessions = new Map<string, GitHubSession>();
 const userSessions = new Map<string, { token: string; expiresAt: number }>();
 const states = new Map<string, { uid: string; expiresAt: number }>();
+const deletedUserIds = new Set<string>();
+const githubUserLocks = new Map<string, Promise<void>>();
+
+async function withGitHubUserLock<T>(uid: string, operation: () => Promise<T>): Promise<T> {
+  const previous = githubUserLocks.get(uid);
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => { release = resolve; });
+  githubUserLocks.set(uid, current);
+  if (previous) await previous.catch(() => undefined);
+  try {
+    return await operation();
+  } finally {
+    release();
+    if (githubUserLocks.get(uid) === current) githubUserLocks.delete(uid);
+  }
+}
 const SESSION_TTL = 7 * 24 * 60 * 60 * 1000;
 const STATE_TTL = 10 * 60 * 1000;
 
 export async function createOAuthState(uid: string): Promise<string> {
+  if (!uid || deletedUserIds.has(uid)) {
+    throw new Error("This AFTER account is no longer active.");
+  }
   const state = crypto.randomBytes(32).toString("hex");
   const expiresAt = Date.now() + STATE_TTL;
   states.set(state, { uid, expiresAt });
@@ -32,6 +52,11 @@ export async function createOAuthState(uid: string): Promise<string> {
   } catch {
     // In-memory state remains active as fallback
   }
+  if (deletedUserIds.has(uid)) {
+    states.delete(state);
+    try { await takeOAuthState(state); } catch {}
+    throw new Error("This AFTER account is no longer active.");
+  }
   return state;
 }
 
@@ -42,17 +67,21 @@ export async function consumeOAuthState(state: string): Promise<{ uid: string; e
     try {
       await takeOAuthState(state);
     } catch {}
-    return record;
+    return deletedUserIds.has(record.uid) ? null : record;
   }
 
   try {
-    return await takeOAuthState(state);
+    const persisted = await takeOAuthState(state);
+    if (persisted && !deletedUserIds.has(persisted.uid)) return persisted;
   } catch {}
 
   return null;
 }
 
 export function createGitHubSession(uid: string, token: string) {
+  if (!uid || deletedUserIds.has(uid)) {
+    throw new Error("This AFTER account is no longer active.");
+  }
   const sessionId = crypto.randomBytes(32).toString("hex");
   const expiresAt = Date.now() + SESSION_TTL;
   sessions.set(sessionId, { uid, token, expiresAt });
@@ -70,6 +99,7 @@ export function getSession(sessionId: string | undefined) {
 }
 
 export function getGitHubToken(sessionId: string | undefined, uid?: string) {
+  if (uid && deletedUserIds.has(uid)) return null;
   // 1. Try session ID cookie
   if (sessionId) {
     const session = sessions.get(sessionId);
@@ -97,21 +127,35 @@ export function getGitHubToken(sessionId: string | undefined, uid?: string) {
 
 export async function revokeGitHubSession(sessionId: string | undefined, uid?: string): Promise<boolean> {
   if (sessionId) sessions.delete(sessionId);
-  if (uid) {
-    for (const [id, session] of sessions) {
-      if (session.uid === uid) sessions.delete(id);
-    }
-    userSessions.delete(uid);
+  if (!uid) return true;
+
+  // Tombstone the identity before waiting on storage locks. An OAuth callback
+  // racing with deletion can no longer create a session or persist a token.
+  deletedUserIds.add(uid);
+  for (const [id, session] of sessions) {
+    if (session.uid === uid) sessions.delete(id);
   }
-  if (uid) {
+  userSessions.delete(uid);
+  for (const [state, record] of states) {
+    if (record.uid === uid) states.delete(state);
+  }
+
+  return withGitHubUserLock(uid, async () => {
+    let cleanupComplete = true;
+    try {
+      await deleteOAuthStatesForUid(uid);
+    } catch (error: any) {
+      cleanupComplete = false;
+      console.warn("Could not remove pending GitHub OAuth states:", error?.message || error);
+    }
     try {
       await deleteTokenVaultEntry(uid);
     } catch (error: any) {
+      cleanupComplete = false;
       console.warn("Could not remove persisted GitHub token:", error?.message || error);
-      return false;
     }
-  }
-  return true;
+    return cleanupComplete;
+  });
 }
 
 function encryptionKey(): Buffer {
@@ -162,20 +206,23 @@ export function readEncryptedGitHubTokenCookie(value: string | undefined): strin
 }
 
 export async function persistGitHubToken(uid: string, token: string) {
-  if (!uid || !token.trim()) return false;
+  if (!uid || !token.trim() || deletedUserIds.has(uid)) return false;
 
-  try {
-    const encrypted = encryptToken(token.trim());
-    await saveTokenVaultEntry(uid, encrypted);
-    return true;
-  } catch (error: any) {
-    console.warn("Could not persist GitHub token:", error?.message || error);
-    return false;
-  }
+  return withGitHubUserLock(uid, async () => {
+    if (deletedUserIds.has(uid)) return false;
+    try {
+      const encrypted = encryptToken(token.trim());
+      await saveTokenVaultEntry(uid, encrypted);
+      return true;
+    } catch (error: any) {
+      console.warn("Could not persist GitHub token:", error?.message || error);
+      return false;
+    }
+  });
 }
 
 export async function getPersistentGitHubToken(uid: string) {
-  if (!uid) return null;
+  if (!uid || deletedUserIds.has(uid)) return null;
 
   try {
     const accessToken = await getTokenVaultEntry(uid);

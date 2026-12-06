@@ -373,11 +373,12 @@ export function useAuth() {
     const { error } = await supabase.auth.signOut({ scope: "local" });
     if (error) throw new Error("Your account was deleted, but this browser could not clear its local session.");
     try {
+      if (user?.uid) localStorage.removeItem(`after.cached_projects.${user.uid}`);
       localStorage.removeItem("after_github_user");
       localStorage.removeItem("after_github_token");
     } catch {}
     return result;
-  }, []);
+  }, [user?.uid]);
 
   const connectGitHub = loginWithGitHub;
   const profile = useMemo(() => user ? {

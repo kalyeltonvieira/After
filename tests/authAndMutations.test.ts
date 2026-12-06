@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { requireGitHubUser } from "../server/auth.js";
 import { createGitHubBranch, deleteGitHubBranch } from "../server/services/githubMutations.js";
-import { createEncryptedGitHubTokenCookie, readEncryptedGitHubTokenCookie, createOAuthState, consumeOAuthState, createGitHubSession, getGitHubToken, revokeGitHubSession } from "../server/githubSession.js";
+import { createEncryptedGitHubTokenCookie, readEncryptedGitHubTokenCookie, createOAuthState, consumeOAuthState, createGitHubSession, getGitHubToken, revokeGitHubSession, persistGitHubToken, getPersistentGitHubToken } from "../server/githubSession.js";
 
 test("Supabase Auth middleware rejects requests without a bearer token", async () => {
   const req = { headers: {}, cookies: {} } as any;
@@ -71,6 +71,18 @@ test("account revocation clears every in-memory GitHub session for the Supabase 
 
   assert.equal(getGitHubToken(firstSession, uid), null);
   assert.equal(getGitHubToken(secondSession, uid), null);
+});
+
+test("account deletion invalidates pending OAuth states and blocks new GitHub tokens", async () => {
+  const uid = "account-deletion-oauth-test";
+  const state = await createOAuthState(uid);
+
+  await revokeGitHubSession(undefined, uid);
+
+  assert.equal(await consumeOAuthState(state), null);
+  assert.throws(() => createGitHubSession(uid, "late-github-token"), /no longer active/);
+  assert.equal(await persistGitHubToken(uid, "late-github-token"), false);
+  assert.equal(await getPersistentGitHubToken(uid), null);
 });
 
 test("encrypted GitHub token cookie round-trips without exposing the token", () => {

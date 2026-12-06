@@ -286,6 +286,27 @@ export async function takeOAuthState(
   });
 }
 
+export async function deleteOAuthStatesForUid(uid: string): Promise<number> {
+  if (!uid) return 0;
+  return withLock("oauth-states", async () => {
+    const map = await readJsonFile<Record<string, { uid: string; expiresAt: number; createdAt: string }>>(
+      oauthStatesPath(),
+      {}
+    );
+    let removed = 0;
+    let changed = false;
+    for (const [key, entry] of Object.entries(map)) {
+      if (entry?.uid === uid) {
+        delete map[key];
+        removed += 1;
+        changed = true;
+      }
+    }
+    if (changed) await writeJsonAtomic(oauthStatesPath(), map);
+    return removed;
+  });
+}
+
 export async function saveTokenVaultEntry(uid: string, encryptedAccessToken: unknown): Promise<void> {
   await withLock("token-vault", async () => {
     const vault = await readJsonFile<Record<string, { accessToken: unknown; updatedAt: string }>>(
