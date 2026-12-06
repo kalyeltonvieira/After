@@ -32,6 +32,7 @@ const SENSITIVE_EXACT_NAMES = new Set([
   ".git-credentials",
   ".dockercfg",
   ".htpasswd",
+  ".envrc",
   "terraform.tfvars",
 ]);
 
@@ -110,7 +111,7 @@ export function isSensitiveFilePath(rawPath: string): boolean {
 
   // Common sensitive directories
   const segments = normalized.split("/").map((s) => s.toLowerCase());
-  if (segments.some((s) => s === ".ssh" || s === ".aws" || s === ".gnupg")) {
+  if (segments.some((s) => s === ".ssh" || s === ".aws" || s === ".gnupg" || s === ".kube" || s === ".docker" || s === ".azure")) {
     return true;
   }
 
@@ -179,8 +180,16 @@ export function sanitizeAIData<T>(value: T): T {
   }
 
   const sanitized: Record<string, unknown> = {};
+  const pathListKeys = new Set(["relatedFiles", "affectedFiles", "changedFiles", "filePaths", "paths"]);
   for (const [key, item] of Object.entries(record)) {
     if (item === undefined) continue;
+    if (pathListKeys.has(key) && Array.isArray(item)) {
+      sanitized[key] = item
+        .filter((entry) => typeof entry !== "string" || !isSensitiveFilePath(entry))
+        .map((entry) => sanitizeAIData(entry))
+        .filter((entry) => entry !== undefined);
+      continue;
+    }
     const next = sanitizeAIData(item);
     if (next !== undefined) sanitized[key] = next;
   }
