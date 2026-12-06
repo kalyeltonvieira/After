@@ -147,16 +147,27 @@ export function GitHubAuthPage({ onBackToLanding, onComplete }: GitHubAuthPagePr
           </span>
         </div>
 
-        {onBackToLanding && (
-          <button
-            type="button"
-            onClick={onBackToLanding}
-            className="inline-flex items-center space-x-1.5 text-xs text-zinc-400 hover:text-white transition-colors cursor-pointer px-3 py-1.5 rounded-lg border border-zinc-800/80 bg-zinc-900/60 hover:bg-zinc-800"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>{isPt ? "Voltar ao início" : "Back to home"}</span>
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          {onComplete && (
+            <button
+              type="button"
+              onClick={onComplete}
+              className="inline-flex items-center text-xs text-zinc-400 hover:text-white transition-colors cursor-pointer px-3 py-1.5 rounded-lg hover:bg-zinc-900"
+            >
+              {isPt ? "Pular por enquanto" : "Skip for now"}
+            </button>
+          )}
+          {onBackToLanding && (
+            <button
+              type="button"
+              onClick={onBackToLanding}
+              className="inline-flex items-center space-x-1.5 text-xs text-zinc-400 hover:text-white transition-colors cursor-pointer px-3 py-1.5 rounded-lg border border-zinc-800/80 bg-zinc-900/60 hover:bg-zinc-800"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>{isPt ? "Voltar ao início" : "Back to home"}</span>
+            </button>
+          )}
+        </div>
       </header>
 
       {/* Main Centered Content Area */}
