@@ -29,6 +29,7 @@ import { createDependencyResolver } from "../services/dependencyResolver.js";
 import { parseManifestDependencies } from "../services/manifestDependencies.js";
 import { createDependencyFingerprint, scanManifestDependencies, type VulnerabilityDependencyInput } from "../services/osvVulnerabilityScanner.js";
 import { buildSecurityScanEffects } from "../services/securityVulnerabilityEffects.js";
+import { buildVulnerabilityScanHistory } from "../services/securityVulnerabilityHistory.js";
 import { calculateImpact } from "../services/graphAnalysis.js";
 import {
   parseGitHubRepo,
@@ -770,7 +771,10 @@ projectsRouter.get("/vulnerabilities", requireGitHubUser, async (req: Authentica
     const scan = saved && typeof saved === "object"
       ? { ...saved, stale: saved.dependencyFingerprint !== createDependencyFingerprint(dependencies) }
       : null;
-    return res.json({ scan });
+    return res.json({
+      scan,
+      history: context.project.vulnerabilityHistory || null,
+    });
   } catch (error: any) {
     return res.status(500).json({ error: error?.message || "Failed to retrieve dependency vulnerability scan." });
   }
@@ -789,6 +793,16 @@ projectsRouter.post("/vulnerabilities/scan", requireGitHubUser, async (req: Auth
       ...report,
       branch: String(context.project.branch || context.project.defaultBranch || "unknown"),
     };
+    const previousScan = context.project.vulnerabilityScan || null;
+    const previousHistory = context.project.vulnerabilityHistory || null;
+    const history = buildVulnerabilityScanHistory({
+      projectId,
+      dependencies,
+      previousScan,
+      previousHistory,
+      scan,
+      branch: String(context.project.branch || context.project.defaultBranch || "unknown"),
+    });
     const effects = buildSecurityScanEffects({
       projectId,
       ownerId: String(context.project.ownerId || req.user?.uid || "github-user"),
@@ -796,7 +810,8 @@ projectsRouter.post("/vulnerabilities/scan", requireGitHubUser, async (req: Auth
       graphNodes: context.graphNodes,
       insights: Array.isArray(context.project.insights) ? context.project.insights : context.insights,
       notifications: Array.isArray(context.project.notifications) ? context.project.notifications : [],
-      previousScan: context.project.vulnerabilityScan || null,
+      previousScan,
+      previousHistory,
       scan,
     });
     const updatedAt = new Date().toISOString();
@@ -804,6 +819,7 @@ projectsRouter.post("/vulnerabilities/scan", requireGitHubUser, async (req: Auth
     await persistGraphSnapshot(projectId, effects.graphNodes, context.graphEdges, "graph-v2");
     await saveProjectDoc(projectId, {
       vulnerabilityScan: scan,
+      vulnerabilityHistory: history,
       graphNodes: effects.graphNodes,
       insights: effects.insights,
       notifications: effects.notifications,
@@ -817,9 +833,11 @@ projectsRouter.post("/vulnerabilities/scan", requireGitHubUser, async (req: Auth
         insights: effects.insights,
         notifications: effects.notifications,
         vulnerabilityScan: scan,
+        vulnerabilityHistory: history,
         updatedAt,
       },
       newlyDetectedCount: effects.newlyDetected.length,
+      history,
     });
   } catch (error: any) {
     console.error("OSV dependency scan failed:", error?.message || error);

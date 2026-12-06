@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import { useProject } from "../context/ProjectContext";
 import { useLanguage } from "../context/LanguageContext";
-import { GraphNode, NodeType, VulnerabilityScanReport } from "../types";
+import { GraphNode, NodeType, VulnerabilityScanReport, VulnerabilityScanHistory } from "../types";
 import { StatusBadge } from "../components/StatusBadge";
 import { EmptyState } from "../components/EmptyState";
 
@@ -47,6 +47,7 @@ export function ProductGraphPage() {
   const [graphZoom, setGraphZoom] = useState(0.85);
   const [focusGraph, setFocusGraph] = useState(false);
   const [vulnerabilityScan, setVulnerabilityScan] = useState<VulnerabilityScanReport | null>(null);
+  const [vulnerabilityHistory, setVulnerabilityHistory] = useState<VulnerabilityScanHistory | null>(null);
   const [securityScanning, setSecurityScanning] = useState(false);
   const [securityError, setSecurityError] = useState<string | null>(null);
 
@@ -62,6 +63,7 @@ export function ProductGraphPage() {
   useEffect(() => {
     let cancelled = false;
     setVulnerabilityScan(null);
+    setVulnerabilityHistory(null);
     setSecurityError(null);
     if (!currentProject?.id) return;
     const loadScan = async () => {
@@ -72,7 +74,10 @@ export function ProductGraphPage() {
         });
         if (!response.ok) return;
         const body = await response.json();
-        if (!cancelled) setVulnerabilityScan(body.scan || null);
+        if (!cancelled) {
+          setVulnerabilityScan(body.scan || null);
+          setVulnerabilityHistory(body.history || null);
+        }
       } catch {
         // Optional security history must not block graph navigation.
       }
@@ -95,6 +100,7 @@ export function ProductGraphPage() {
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body?.error || (isPt ? "Falha ao consultar OSV.dev." : "Could not query OSV.dev."));
       setVulnerabilityScan(body.scan || null);
+      setVulnerabilityHistory(body.history || body.project?.vulnerabilityHistory || null);
       if (body.project && currentProject) {
         setCurrentProject({ ...currentProject, ...body.project });
       }
@@ -386,6 +392,95 @@ export function ProductGraphPage() {
                     ? "dependências não foram verificadas porque não tinham versão resolvida/fixa."
                     : "dependencies were skipped because no resolved/fixed version was available."}
                 </p>
+              )}
+
+
+              {vulnerabilityHistory && (
+                <div className="pt-3 border-t border-zinc-200 dark:border-zinc-800 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                        {isPt ? "Histórico de segurança" : "Security history"}
+                      </h3>
+                      <p className="text-[10px] text-zinc-500 mt-0.5">
+                        {vulnerabilityHistory.snapshots.length} {isPt ? "verificações registradas" : "scans recorded"}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-3 text-[10px] tabular-nums text-zinc-500">
+                      <span>{vulnerabilityHistory.activeFindings.length} {isPt ? "ativos" : "active"}</span>
+                      <span>{vulnerabilityHistory.events.filter((event) => event.status === "resolved").length} {isPt ? "resolvidos" : "resolved"}</span>
+                    </div>
+                  </div>
+
+                  {vulnerabilityHistory.snapshots.length > 0 && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {[
+                        { label: isPt ? "Novos" : "New", value: vulnerabilityHistory.events.filter((event) => event.status === "new").length },
+                        { label: isPt ? "Reintroduzidos" : "Reintroduced", value: vulnerabilityHistory.events.filter((event) => event.status === "reintroduced").length },
+                        { label: isPt ? "Resolvidos" : "Resolved", value: vulnerabilityHistory.events.filter((event) => event.status === "resolved").length },
+                        { label: isPt ? "Não verificados" : "Unverified", value: vulnerabilityHistory.activeFindings.filter((finding) => !vulnerabilityScan?.scannedDependencyIds?.includes(finding.dependencyId)).length },
+                      ].map((metric) => (
+                        <div key={metric.label} className="rounded-lg bg-zinc-50 dark:bg-zinc-800/50 px-2.5 py-2">
+                          <p className="text-[10px] text-zinc-500">{metric.label}</p>
+                          <p className="text-sm font-semibold text-zinc-800 dark:text-zinc-200 tabular-nums">{metric.value}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {vulnerabilityHistory.events.length > 0 ? (
+                    <div className="space-y-1.5">
+                      {vulnerabilityHistory.events.slice(-8).reverse().map((event) => {
+                        const labels: Record<string, { pt: string; en: string }> = {
+                          new: { pt: "Nova", en: "New" },
+                          reintroduced: { pt: "Reintroduzida", en: "Reintroduced" },
+                          resolved: { pt: "Resolvida", en: "Resolved" },
+                          removed: { pt: "Dependência removida", en: "Dependency removed" },
+                          unverified: { pt: "Revalidação pendente", en: "Revalidation pending" },
+                        };
+                        const statusLabel = labels[event.status] || { pt: event.status, en: event.status };
+                        const statusClass = event.status === "new" || event.status === "reintroduced"
+                          ? "text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/30"
+                          : event.status === "resolved"
+                            ? "text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/30"
+                            : "text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30";
+                        return (
+                          <div key={event.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-zinc-200 dark:border-zinc-800 px-3 py-2">
+                            <div className="min-w-0">
+                              <p className="text-[11px] font-medium text-zinc-800 dark:text-zinc-200 truncate">
+                                {event.dependencyName}@{event.version} · {event.advisoryId}
+                              </p>
+                              <p className="text-[10px] text-zinc-500 mt-0.5">{new Date(event.observedAt).toLocaleString()}</p>
+                            </div>
+                            <span className={"self-start sm:self-auto px-2 py-1 rounded-md text-[9px] font-semibold whitespace-nowrap " + statusClass}>
+                              {isPt ? statusLabel.pt : statusLabel.en}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-zinc-500">
+                      {isPt ? "As próximas verificações vão formar a linha do tempo de segurança." : "Future scans will build the security timeline."}
+                    </p>
+                  )}
+
+                  {vulnerabilityHistory.snapshots.length > 1 && (
+                    <div className="space-y-1">
+                      <p className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+                        {isPt ? "Verificações recentes" : "Recent scans"}
+                      </p>
+                      {vulnerabilityHistory.snapshots.slice(-5).reverse().map((snapshot) => (
+                        <div key={snapshot.id} className="flex items-center justify-between gap-2 text-[10px] text-zinc-500">
+                          <span>{new Date(snapshot.scannedAt).toLocaleString()}</span>
+                          <span className="tabular-nums">
+                            {snapshot.findingCount} {isPt ? "alertas" : "findings"} · +{snapshot.newCount} / -{snapshot.resolvedCount}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           )}

@@ -77,10 +77,52 @@ export interface VulnerabilityScanReport {
   scannedVersions: number;
   skippedDependencies: number;
   truncated: boolean;
+  scannedDependencyIds?: string[];
   stale?: boolean;
   branch?: string;
   skipped: Array<{ dependencyId: string; dependencyName: string; reason: string }>;
   findings: DependencyVulnerabilityFinding[];
+}
+
+export type VulnerabilityHistoryStatus = "new" | "reintroduced" | "resolved" | "removed" | "unverified";
+
+export interface VulnerabilityHistoryEvent {
+  id: string;
+  key: string;
+  status: VulnerabilityHistoryStatus;
+  dependencyId: string;
+  dependencyName: string;
+  version: string;
+  advisoryId: string;
+  severity: VulnerabilitySeverity;
+  summary: string;
+  url: string;
+  fixedVersions: string[];
+  observedAt: string;
+}
+
+export interface VulnerabilityHistorySnapshot {
+  id: string;
+  scannedAt: string;
+  branch?: string;
+  dependencyFingerprint: string;
+  totalDependencies: number;
+  scannedDependencies: number;
+  skippedDependencies: number;
+  findingCount: number;
+  activeFindingCount: number;
+  newCount: number;
+  reintroducedCount: number;
+  resolvedCount: number;
+  removedCount: number;
+  unverifiedCount: number;
+}
+
+export interface VulnerabilityScanHistory {
+  updatedAt: string;
+  snapshots: VulnerabilityHistorySnapshot[];
+  events: VulnerabilityHistoryEvent[];
+  activeFindings: DependencyVulnerabilityFinding[];
 }
 
 export interface Project {
@@ -118,6 +160,7 @@ export interface Project {
   analysisStatus?: "pending" | "completed" | "failed";
   analysisError?: string;
   vulnerabilityScan?: VulnerabilityScanReport | null;
+  vulnerabilityHistory?: VulnerabilityScanHistory | null;
 }
 
 export interface ProjectEvent {
@@ -219,6 +262,7 @@ export interface GraphNode {
     fixedVersions: string[];
   }>;
   securityLastScannedAt?: string;
+  securityVerificationStatus?: "verified" | "unverified";
 }
 
 export interface GraphEdge {
