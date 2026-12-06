@@ -15,7 +15,7 @@ test("directory listing maps only immediate GitHub files and folders", () => {
     ["image.png", "blob"],
     ["README.md", "blob"],
   ]);
-  assert.equal(entries[1].size, 120);
+  assert.equal(entries.find((item) => item.path === "README.md")?.size, 120);
 });
 
 test("nested directory responses retain repository-relative paths", () => {
