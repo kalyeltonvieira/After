@@ -453,7 +453,7 @@ export function RepositoryPage() {
     setFileLoading(true);
     setShowFileHistory(false);
     setFileHistoryLoading(false);
-    setData((prev: any) => ({ ...prev, file: null, fileHistory: [], error: null }));
+    setData((prev: any) => ({ ...prev, file: null, fileHistory: undefined, error: null }));
     setBlame([]);
     setShowBlame(false);
     setCodeScrollTop(0);
@@ -463,7 +463,7 @@ export function RepositoryPage() {
         `/api/repository/file?projectId=${encodeURIComponent(projectId!)}&path=${encodeURIComponent(path)}&ref=${encodeURIComponent(branch)}`
       );
       if (loadId !== fileLoadIdRef.current || projectId !== currentProject?.id || branch !== currentProject?.branch) return;
-      setData((prev: any) => ({ ...prev, file, fileHistory: [], error: null }));
+      setData((prev: any) => ({ ...prev, file, fileHistory: undefined, error: null }));
       setAiContext({
         type: "file",
         label: path,
@@ -484,12 +484,13 @@ export function RepositoryPage() {
   const loadDirectory = async (path: string) => {
     if (!projectId || loadedTreeDirs.has(path) || loadingTreeDirs.has(path)) return;
     const branch = currentProject?.branch || "";
+    const treeLoadId = tabLoadIdRef.current;
     setLoadingTreeDirs((current) => new Set(current).add(path));
     try {
       const body = await request(
         `/api/repository/tree?projectId=${encodeURIComponent(projectId)}&ref=${encodeURIComponent(branch)}&path=${encodeURIComponent(path)}`
       );
-      if (projectId !== currentProject?.id || branch !== currentProject?.branch) return;
+      if (treeLoadId !== tabLoadIdRef.current || tab !== "code" || projectId !== currentProject?.id || branch !== currentProject?.branch) return;
       setData((previous: any) => {
         const merged = new Map<string, any>((Array.isArray(previous.tree) ? previous.tree : []).map((item: any) => [item.path, item]));
         for (const item of Array.isArray(body.tree) ? body.tree : []) merged.set(item.path, item);
@@ -531,12 +532,15 @@ export function RepositoryPage() {
       setShowFileHistory(true);
       return;
     }
+    const fileLoadId = fileLoadIdRef.current;
+    const filePath = selectedFile;
+    const branch = currentProject.branch;
     setFileHistoryLoading(true);
     try {
       const history = await request(
         `/api/repository/file-history?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(selectedFile)}&ref=${encodeURIComponent(currentProject.branch)}&per_page=12`
       );
-      if (selectedFile !== data.file?.path) return;
+      if (fileLoadId !== fileLoadIdRef.current || selectedFile !== filePath || data.file?.path !== filePath || currentProject?.branch !== branch) return;
       setData((previous: any) => ({ ...previous, fileHistory: Array.isArray(history.commits) ? history.commits : [] }));
       setShowFileHistory(true);
     } catch (error) {
