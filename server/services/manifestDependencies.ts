@@ -138,26 +138,6 @@ function parseCargoToml(text: string, manifestPath: string) {
     const sectionScope = (match?.[1] || tableMatch?.[1] || "dependencies");
     const scope = sectionScope === "dev-dependencies" ? "development" : sectionScope === "build-dependencies" ? "build" : "production";
 
-    for (const [alias, value] of entries) {
-      const parsed = parseTomlValue(value);
-      const details: MutableCargoDependency = typeof parsed === "string"
-        ? { version: parsed }
-        : typeof parsed === "object" && parsed ? parsed : {};
-      const inherited = details.workspace ? workspace.get(alias) : undefined;
-      const merged = { ...(inherited || {}), ...details };
-      if (merged.path) continue; // A path dependency is a local crate, not an external package.
-      const packageName = String(merged.package || alias).trim();
-      if (!packageName) continue;
-      dependencies.push({
-        alias,
-        packageName,
-        version: merged.version || (merged.git ? "git" : null),
-        scope,
-        path: manifestPath,
-        sourceKind: "cargo",
-      });
-    }
-
     if (tableMatch) {
       const alias = tableMatch[2];
       const parsed: MutableCargoDependency = {};
@@ -178,7 +158,29 @@ function parseCargoToml(text: string, manifestPath: string) {
           sourceKind: "cargo",
         });
       }
+      continue;
     }
+
+    for (const [alias, value] of entries) {
+      const parsed = parseTomlValue(value);
+      const details: MutableCargoDependency = typeof parsed === "string"
+        ? { version: parsed }
+        : typeof parsed === "object" && parsed ? parsed : {};
+      const inherited = details.workspace ? workspace.get(alias) : undefined;
+      const merged = { ...(inherited || {}), ...details };
+      if (merged.path) continue;
+      const packageName = String(merged.package || alias).trim();
+      if (!packageName) continue;
+      dependencies.push({
+        alias,
+        packageName,
+        version: merged.version || (merged.git ? "git" : null),
+        scope,
+        path: manifestPath,
+        sourceKind: "cargo",
+      });
+    }
+
   }
 
   return dependencies;
