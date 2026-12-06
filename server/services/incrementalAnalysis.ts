@@ -18,7 +18,7 @@ type IncrementalInput = {
   deliveryId?: string;
 };
 
-const sourceExtensions = /\.(tsx?|jsx?|vue|py|go|rs)$/i;
+const sourceExtensions = /\.(tsx?|jsx?|vue|py|go|rs|java)$/i;
 const ignoredPath = /(^|\/)(node_modules|vendor|dist|build|coverage|\.git|\.cache|venv|__pycache__)(\/|$)/;
 const projectQueues = new Map<string, Promise<void>>();
 const scheduledJobIds = new Set<string>();
@@ -135,7 +135,7 @@ async function fetchChangedFiles(owner: string, repo: string, ref: string, paths
   const resolverConfigFiles = new Map<string, string>();
   const configItems = tree.tree.filter((item: any) =>
     item.type === "blob" &&
-    /(^|\/)(tsconfig[^/]*\.json|jsconfig\.json|package\.json|go\.mod|(?:vite|vitest|webpack|rollup)\.config\.[cm]?[jt]sx?)$/i.test(String(item.path))
+    /(^|\/)(tsconfig[^/]*\.json|jsconfig\.json|package\.json|go\.mod|Cargo\.toml|(?:vite|vitest|webpack|rollup)\.config\.[cm]?[jt]sx?)$/i.test(String(item.path))
   ).slice(0, 100);
   await Promise.all(configItems.map(async (item: any) => {
     try {
@@ -400,6 +400,8 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
       if (source && source.length <= 250_000) {
         sourceContents.set(path, source);
         const analysis = analyzeSource(path, source);
+        if (analysis.packageName) parent.packageName = analysis.packageName;
+        else delete parent.packageName;
         const symbols = analysis.symbols.slice(0, 24).map((symbol) => {
           const graphType = symbol.type === "variable" && /\.(tsx|jsx)$/i.test(path) && /^[A-Z]/.test(symbol.name)
             ? "component"
@@ -437,10 +439,15 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
     const nodesByPath = new Map<string, any>();
     for (const node of nodes) if (node.filePath && !node.parentId) nodesByPath.set(String(node.filePath), node);
     const dependencyByName = new Map(nodes.filter((node: any) => node.type === "dependency").map((node: any) => [String(node.dependency), node]));
+    const javaPackages = new Map<string, string>();
+    for (const [path, node] of nodesByPath) {
+      if (typeof node.packageName === "string" && node.packageName) javaPackages.set(path, node.packageName);
+    }
     const dependencyResolver = createDependencyResolver({
       filePaths: nodesByPath.keys(),
       dependencies: dependencyByName.keys(),
       configFiles: fetchedRepositoryData.resolverConfigFiles,
+      javaPackages,
     });
 
     for (const [path, source] of sourceContents) {
@@ -448,23 +455,25 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
       if (!from) continue;
       const analysis = analyzeSource(path, source);
       for (const imported of analysis.imports) {
-        const resolution = dependencyResolver.resolve(path, imported.specifier);
-        if (resolution?.kind === "file") {
-          const target = nodesByPath.get(resolution.path);
-          if (target) edges.push({
-            from: from.id,
-            to: target.id,
-            label: "imports",
-            evidence: path + " " + imported.kind + " " + imported.specifier + " resolved to " + resolution.path + " (" + resolution.via + ")",
-          });
-        } else if (resolution?.kind === "dependency") {
-          const dependency = dependencyByName.get(resolution.name);
-          if (dependency) edges.push({
-            from: from.id,
-            to: dependency.id,
-            label: "imports",
-            evidence: path + " imports " + imported.specifier + " (" + resolution.name + ")",
-          });
+        const resolutions = dependencyResolver.resolveAll(path, imported.specifier, imported.kind);
+        for (const resolution of resolutions) {
+          if (resolution.kind === "file") {
+            const target = nodesByPath.get(resolution.path);
+            if (target) edges.push({
+              from: from.id,
+              to: target.id,
+              label: imported.kind === "package" ? "same-package" : "imports",
+              evidence: path + " " + imported.kind + " " + imported.specifier + " resolved to " + resolution.path + " (" + resolution.via + ")",
+            });
+          } else if (resolution.kind === "dependency") {
+            const dependency = dependencyByName.get(resolution.name);
+            if (dependency) edges.push({
+              from: from.id,
+              to: dependency.id,
+              label: "imports",
+              evidence: path + " imports " + imported.specifier + " (" + resolution.name + ")",
+            });
+          }
         }
       }
     }
