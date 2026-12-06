@@ -33,7 +33,8 @@ test("Rust analyzer detects modules, traits, structs, enums, aliases, and method
   assert.ok(result.symbols.some((item) => item.name === "find" && item.type === "function" && item.exported));
   assert.ok(result.symbols.some((item) => item.name === "State" && item.type === "type" && item.exported));
   assert.ok(result.symbols.some((item) => item.name === "StoreId" && item.type === "type" && item.exported));
-  assert.ok(result.imports.some((item) => item.specifier === "std::{collections::HashMap,fmt::Debug}"));
+  assert.ok(result.imports.some((item) => item.specifier === "std::collections::HashMap"));
+  assert.ok(result.imports.some((item) => item.specifier === "std::fmt::Debug"));
   assert.ok(!result.symbols.some((item) => /Hidden/.test(item.name)));
   assert.ok((result.symbols.find((item) => item.name === "find")?.endLine || 0) >= 14);
 });
@@ -136,4 +137,15 @@ test("Java analyzer exposes package membership and distinguishes static imports"
   assert.ok(result.imports.some((item) => item.specifier === "com.acme.service" && item.kind === "package"));
   assert.ok(result.imports.some((item) => item.specifier === "com.acme.domain.User" && item.kind === "import"));
   assert.ok(result.imports.some((item) => item.specifier === "com.acme.domain.User.create" && item.kind === "static-import"));
+});
+
+
+test("Rust analyzer expands nested grouped imports into individual module paths", () => {
+  const result = analyzeSource("src/lib.rs", [
+    "use crate::{models::{User, UserId}, services::UserService};",
+  ].join("\n"));
+
+  assert.ok(result.imports.some((item) => item.specifier === "crate::models::User"));
+  assert.ok(result.imports.some((item) => item.specifier === "crate::models::UserId"));
+  assert.ok(result.imports.some((item) => item.specifier === "crate::services::UserService"));
 });
