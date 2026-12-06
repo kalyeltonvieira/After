@@ -28,6 +28,12 @@ process.on("uncaughtException", (error: any) => {
 });
 
 async function startServer() {
+  if (process.env.NODE_ENV === "production" && !process.env.AFTER_DATA_DIR?.trim()) {
+    console.warn(
+      "AFTER_DATA_DIR is not set. The default .after-data store may be lost when an ephemeral container restarts or is replaced. Mount persistent storage and set AFTER_DATA_DIR."
+    );
+  }
+
   const app = express();
   app.disable("x-powered-by");
   app.set("trust proxy", 1);
