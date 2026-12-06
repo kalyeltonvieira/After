@@ -5,6 +5,7 @@ import { parseGitHubRepo, getCompleteRepositoryTree, getGitBlobContent } from ".
 import { matchingWatchTargets, normalizeBranchRef } from "./observation.js";
 import { persistGraphSnapshot } from "./graphStore.js";
 import { analyzeSource } from "./codeAnalyzer.js";
+import { fileGraphNodeId, symbolGraphNodeId } from "./graphIds.js";
 
 type IncrementalInput = {
   projectId: string;
@@ -82,15 +83,6 @@ function scheduleIncrementalAnalysis(input: IncrementalInput & { jobId: string }
   projectQueues.set(input.projectId, task);
   return true;
 }
-
-const symbolPatterns: Array<{ regex: RegExp; type: "function" | "class" }> = [
-  { regex: /(?:export\s+default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/g, type: "function" },
-  { regex: /(?:export\s+)?class\s+([A-Za-z_$][\w$]*)/g, type: "class" },
-  { regex: /(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/g, type: "function" },
-  { regex: /\bdef\s+([A-Za-z_][\w]*)\s*\(/g, type: "function" },
-  { regex: /\bfunc\s+(?:\([^)]*\)\s*)?([A-Za-z_][\w]*)\s*\(/g, type: "function" },
-  { regex: /\bfn\s+([A-Za-z_][\w]*)\s*\(/g, type: "function" },
-];
 
 function headers(token?: string) {
   return {
@@ -172,10 +164,9 @@ async function setJob(projectId: string, jobId: string, patch: Record<string, an
 }
 
 function makeFileNode(path: string) {
-  const safe = path.replace(/[^a-zA-Z0-9_]/g, "_");
   const label = path.split("/").pop() || path;
   return {
-    id: `file_${safe}`,
+    id: fileGraphNodeId(path),
     label,
     type: "file",
     category: "source",
@@ -212,36 +203,6 @@ function extractImports(content: string) {
     }
   }
   return imports;
-}
-
-function extractSymbols(path: string, content: string, parent: any) {
-  const nodes: any[] = [];
-  const ids = new Set<string>();
-  for (const pattern of symbolPatterns) {
-    pattern.regex.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = pattern.regex.exec(content)) && ids.size < 24) {
-      const symbol = match[1];
-      if (!symbol || ids.has(symbol)) continue;
-      ids.add(symbol);
-      const line = content.slice(0, match.index).split("\n").length;
-      const symbolId = `symbol_${path.replace(/[^a-zA-Z0-9_]/g, "_")}_${symbol.replace(/[^a-zA-Z0-9_]/g, "_")}`;
-      nodes.push({
-        id: symbolId,
-        label: symbol,
-        type: pattern.type,
-        category: parent.category || "source",
-        status: "updated",
-        changesCount: 1,
-        filePath: path,
-        symbol,
-        line,
-        parentId: parent.id,
-        description: `Symbol ${symbol} observed in ${path}.`,
-      });
-    }
-  }
-  return nodes;
 }
 
 export async function enqueueIncrementalAnalysis(input: IncrementalInput) {
@@ -445,10 +406,14 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
       if (source && source.length <= 250_000) {
         sourceContents.set(path, source);
         const analysis = analyzeSource(path, source);
-          const symbols = analysis.symbols.slice(0, 24).map((symbol) => ({
-            id: `symbol_${path.replace(/[^a-zA-Z0-9_]/g, "_")}_${symbol.name.replace(/[^a-zA-Z0-9_]/g, "_")}`,
+        const symbols = analysis.symbols.slice(0, 24).map((symbol) => {
+          const graphType = symbol.type === "variable" && /\.(tsx|jsx)$/i.test(path) && /^[A-Z]/.test(symbol.name)
+            ? "component"
+            : symbol.type;
+          return {
+            id: symbolGraphNodeId(path, symbol.name, graphType),
             label: symbol.name,
-            type: symbol.type,
+            type: graphType,
             category: parent.category || "source",
             status: "updated",
             changesCount: 1,
@@ -459,7 +424,8 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
             description: `AST symbol ${symbol.name} observed in ${path}.`,
             parser: analysis.parser,
             certainty: analysis.certainty,
-          }));
+          };
+        });
           nodes.push(...symbols);
           for (const symbol of symbols) {
             edges.push({
