@@ -146,15 +146,15 @@ const geminiSource = await readFile(
 
 test("Security: AI routes validate focused paths and sanitize commit and PR patches", () => {
   assert.match(aiRouteSource, /sanitizeRepoRelativePath/);
-  assert.match(aiRouteSource, /isSensitiveFilePath\\(safeFocusPath\\)/);
+  assert.match(aiRouteSource, /isSensitiveFilePath\(safeFocusPath\)/);
   assert.match(aiRouteSource, /sanitizeChangedFile/);
-  assert.match(aiRouteSource, /redactSecrets\\(file\\.patch\\)/);
-  assert.match(aiRouteSource, /sanitizeAIData\\(contextPayload\\)/);
+  assert.match(aiRouteSource, /redactSecrets\(file\.patch\)/);
+  assert.match(aiRouteSource, /sanitizeAIData\(contextPayload\)/);
 });
 
 test("Security: Gemini boundary scrubs every prompt before sending it", () => {
-  assert.match(geminiSource, /const safeContents = redactSecrets\\(options\\.contents\\)/);
-  assert.match(geminiSource, /redactSecrets\\(options\\.systemInstruction\\)/);
+  assert.match(geminiSource, /const safeContents = redactSecrets\(options\.contents\)/);
+  assert.match(geminiSource, /redactSecrets\(options\.systemInstruction\)/);
   assert.match(geminiSource, /contents: safeContents/);
   assert.match(geminiSource, /systemInstruction: safeSystemInstruction/);
 });
