@@ -276,3 +276,23 @@ test("resolves Java wildcard imports to the matching package files", () => {
     ],
   );
 });
+
+
+test("resolves Java static wildcard imports to their declaring class", () => {
+  const resolver = createDependencyResolver({
+    filePaths: [
+      "src/main/java/com/acme/domain/User.java",
+      "src/main/java/com/acme/service/UserService.java",
+    ],
+  });
+
+  assert.deepEqual(resolver.resolveAll(
+    "src/main/java/com/acme/service/UserService.java",
+    "com.acme.domain.User.*",
+    "static-import",
+  ), [{
+    kind: "file",
+    path: "src/main/java/com/acme/domain/User.java",
+    via: "java-import",
+  }]);
+});
