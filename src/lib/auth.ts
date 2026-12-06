@@ -1,5 +1,7 @@
-import { useState, useEffect, useCallback } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { User } from "@supabase/supabase-js";
 import { getInitialsAvatar } from "./avatar";
+import { getSupabaseAccessToken, isSupabaseConfigured, supabase } from "./supabase";
 
 export interface UserPreferences {
   theme?: string;
@@ -10,7 +12,7 @@ export interface UserPreferences {
 }
 
 export interface GitHubAuthUser {
-  id: number;
+  id: string | number;
   login: string;
   username?: string;
   name: string | null;
@@ -20,163 +22,171 @@ export interface GitHubAuthUser {
   public_repos: number;
   bio?: string | null;
   preferences?: UserPreferences;
-  // Compatibility fields
   uid: string;
   displayName: string | null;
   photoURL: string;
+  createdAt?: string;
+  providers?: string[];
 }
 
-const USER_STORAGE_KEY = "after_github_user";
-const TOKEN_STORAGE_KEY = "after_github_token";
-const AUTH_UPDATED_EVENT = "after-auth-updated";
-
-export function getStoredToken(): string | null {
-  return localStorage.getItem(TOKEN_STORAGE_KEY);
+function asString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
-export function setStoredToken(token: string) {
-  localStorage.setItem(TOKEN_STORAGE_KEY, token);
-}
-
-export function getStoredUser(): GitHubAuthUser | null {
-  try {
-    const data = localStorage.getItem(USER_STORAGE_KEY);
-    return data ? enrichGitHubUser(JSON.parse(data)) : null;
-  } catch {
-    return null;
-  }
-}
-
-export function setStoredUser(user: GitHubAuthUser | null) {
-  if (user) {
-    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(enrichGitHubUser(user)));
-  } else {
-    localStorage.removeItem(USER_STORAGE_KEY);
-  }
-  window.dispatchEvent(new Event(AUTH_UPDATED_EVENT));
-}
-
-/**
- * Simple hook for GitHub authentication state using localStorage.
- * No Providers required. Reactivity handled by custom events and storage listeners.
- */
-export function useAuth() {
-  const [user, setUserState] = useState<GitHubAuthUser | null>(getStoredUser);
-  const [loading] = useState(false);
-
-  // Sync state if localStorage changes in this window or other tabs
-  useEffect(() => {
-    const syncUser = () => {
-      setUserState(getStoredUser());
-    };
-    window.addEventListener("storage", syncUser);
-    window.addEventListener(AUTH_UPDATED_EVENT, syncUser);
-    return () => {
-      window.removeEventListener("storage", syncUser);
-      window.removeEventListener(AUTH_UPDATED_EVENT, syncUser);
-    };
-  }, []);
-
-  const loginWithGitHub = useCallback(async () => {
-    try {
-      const response = await fetch("/api/projects/github-auth-url", {
-        credentials: "include",
-      });
-      const data = await response.json();
-      if (response.ok && data.url) {
-        window.location.href = data.url;
-      } else {
-        throw new Error(data.error || "Failed to get auth URL");
-      }
-    } catch (err) {
-      console.error("Login error:", err);
-      throw err;
-    }
-  }, []);
-
-  const signOut = useCallback(async () => {
-    localStorage.removeItem(USER_STORAGE_KEY);
-    localStorage.removeItem(TOKEN_STORAGE_KEY);
-    setUserState(null);
-    window.dispatchEvent(new Event(AUTH_UPDATED_EVENT));
-
-    try {
-      await fetch("/api/projects/github-session/revoke", { method: "POST", credentials: "include" });
-    } catch {}
-
-    window.location.href = "/";
-  }, []);
-
-  const connectGitHub = loginWithGitHub;
-
-  const updateUserProfile = useCallback(async (data: Record<string, any>) => {
-    const current = getStoredUser();
-    if (!current) return;
-
-    const merged = enrichGitHubUser({
-      ...current,
-      ...data,
-      ...(data.photoURL ? { avatar_url: data.photoURL, photoURL: data.photoURL } : {}),
-      ...(data.displayName ? { name: data.displayName, displayName: data.displayName } : {}),
-      ...(data.preferences ? { preferences: { ...current.preferences, ...data.preferences } } : {}),
-      uid: current.uid,
-      login: current.login,
-    });
-
-    setStoredUser(merged);
-    setUserState(merged);
-  }, []);
-
-  const deleteUserAccount = signOut;
-
+/** Maps a Supabase identity to the profile shape already consumed by AFTER. */
+export function mapSupabaseUser(user: User): GitHubAuthUser {
+  const metadata = user.user_metadata || {};
+  const appMetadata = user.app_metadata || {};
+  const emailName = user.email?.split("@")[0];
+  const login = asString(metadata.username) || asString(metadata.user_name) || emailName || user.id.slice(0, 8);
+  const name = asString(metadata.full_name) || asString(metadata.name) || asString(metadata.display_name) || emailName || login;
+  const avatar = asString(metadata.avatar_url) || asString(metadata.picture) || getInitialsAvatar(login);
   return {
-    user,
-    loading,
-    loginWithGitHub,
-    connectGitHub,
-    signOut,
-    updateUserProfile,
-    deleteUserAccount,
-    isGitHubConnected: Boolean(user),
-    profile: user ? {
-      id: user.uid,
-      email: user.email || "",
-      displayName: user.displayName || user.name || user.login,
-      username: user.username || user.login,
-      photoURL: user.photoURL || user.avatar_url,
-      bio: user.bio || "",
-      createdAt: new Date().toISOString(),
-      preferences: {
-        theme: user.preferences?.theme || "system",
-        notifications: user.preferences?.notifications ?? true,
-        autoAnalysis: user.preferences?.autoAnalysis ?? true,
-        weeklySummary: user.preferences?.weeklySummary ?? true,
-        experimentalFeatures: user.preferences?.experimentalFeatures ?? false,
-      },
-    } : null,
+    id: user.id, login, username: login, name, email: user.email || null,
+    avatar_url: avatar, html_url: asString(metadata.html_url) || "#", public_repos: 0,
+    bio: asString(metadata.bio) || null,
+    preferences: metadata.preferences && typeof metadata.preferences === "object" ? metadata.preferences as UserPreferences : undefined,
+    uid: user.id, displayName: name, photoURL: avatar, createdAt: user.created_at,
+    providers: Array.isArray(appMetadata.providers) ? appMetadata.providers : [],
   };
 }
 
+// Compatibility helpers. GitHub tokens are never read from browser storage.
+export function getStoredToken(): string | null { return null; }
+export function getStoredUser(): GitHubAuthUser | null { return null; }
+export function setStoredUser(_user: GitHubAuthUser | null) {}
+
 export function enrichGitHubUser(raw: any): GitHubAuthUser {
-  const login = raw?.login || "github-user";
-  const uid = raw?.uid || login;
-  const name = raw?.displayName || raw?.name || login;
-  const avatar = raw?.photoURL || raw?.avatar_url || getInitialsAvatar(login);
+  const login = asString(raw?.login) || "user";
+  const uid = asString(raw?.uid) || login;
+  const name = asString(raw?.displayName) || asString(raw?.name) || login;
+  const avatar = asString(raw?.photoURL) || asString(raw?.avatar_url) || getInitialsAvatar(login);
+  return {
+    id: typeof raw?.id === "string" ? raw.id : Number(raw?.id) || 1,
+    login, username: asString(raw?.username) || login, name, email: asString(raw?.email) || null,
+    avatar_url: avatar, html_url: asString(raw?.html_url) || "#", public_repos: Number(raw?.public_repos) || 0,
+    bio: asString(raw?.bio) || null, preferences: raw?.preferences || undefined,
+    uid, displayName: name, photoURL: avatar,
+  };
+}
+
+export function useAuth() {
+  const [user, setUserState] = useState<GitHubAuthUser | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    try {
+      localStorage.removeItem("after_github_user");
+      localStorage.removeItem("after_github_token");
+    } catch {}
+
+    const applySession = async (session: Awaited<ReturnType<typeof supabase.auth.getSession>>["data"]["session"]) => {
+      if (!session) {
+        if (active) { setUserState(null); setLoading(false); }
+        return;
+      }
+      try {
+        const { data, error } = await supabase.auth.getUser(session.access_token);
+        if (error || !data.user) {
+          if (active) { setUserState(null); setLoading(false); }
+          await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
+          return;
+        }
+        if (active) { setUserState(mapSupabaseUser(data.user)); setLoading(false); }
+      } catch {
+        if (active) { setUserState(null); setLoading(false); }
+      }
+    };
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "INITIAL_SESSION") { void applySession(session); return; }
+      if (!session || event === "SIGNED_OUT") { setUserState(null); setLoading(false); return; }
+      setUserState(mapSupabaseUser(session.user));
+      setLoading(false);
+    });
+
+    void supabase.auth.getSession()
+      .then(({ data, error }) => { if (error) throw error; return applySession(data.session); })
+      .catch(() => { if (active) { setUserState(null); setLoading(false); } });
+
+    return () => { active = false; subscription.unsubscribe(); };
+  }, []);
+
+  const signInWithEmail = useCallback(async (email: string, password: string) => {
+    if (!isSupabaseConfigured) throw new Error("Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.");
+    const { data, error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+    if (error) throw error;
+    return data;
+  }, []);
+
+  const signUpWithEmail = useCallback(async (email: string, password: string, displayName: string) => {
+    if (!isSupabaseConfigured) throw new Error("Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.");
+    const { data, error } = await supabase.auth.signUp({
+      email: email.trim(), password,
+      options: { data: { display_name: displayName.trim(), full_name: displayName.trim() } },
+    });
+    if (error) throw error;
+    return { ...data, requiresEmailConfirmation: !data.session };
+  }, []);
+
+  const requestPasswordReset = useCallback(async (email: string) => {
+    if (!isSupabaseConfigured) throw new Error("Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.");
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim());
+    if (error) throw error;
+  }, []);
+
+  // GitHub is a repository integration, not the AFTER account login.
+  const loginWithGitHub = useCallback(async () => {
+    const accessToken = await getSupabaseAccessToken();
+    if (!accessToken) throw new Error("Sign in to AFTER before connecting GitHub.");
+    const response = await fetch("/api/projects/github-auth-url", {
+      credentials: "include", headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.url) throw new Error(data.error || "Failed to get the GitHub authorization URL.");
+    window.location.assign(data.url);
+  }, []);
+
+  const signOut = useCallback(async () => {
+    try {
+      const accessToken = await getSupabaseAccessToken();
+      if (accessToken) await fetch("/api/projects/github-session/revoke", {
+        method: "POST", credentials: "include", headers: { Authorization: `Bearer ${accessToken}` },
+      });
+    } catch { /* Local sign-out must work if the optional GitHub integration is offline. */ }
+    const { error } = await supabase.auth.signOut();
+    if (error) throw error;
+    try { localStorage.removeItem("after_github_user"); localStorage.removeItem("after_github_token"); } catch {}
+  }, []);
+
+  const updateUserProfile = useCallback(async (data: Record<string, any>) => {
+    const metadata = {
+      ...data,
+      ...(data.displayName ? { display_name: data.displayName, full_name: data.displayName } : {}),
+      ...(data.photoURL ? { avatar_url: data.photoURL } : {}),
+    };
+    const { data: updated, error } = await supabase.auth.updateUser({ data: metadata });
+    if (error) throw error;
+    if (updated.user) setUserState(mapSupabaseUser(updated.user));
+  }, []);
+
+  const deleteUserAccount = signOut;
+  const connectGitHub = loginWithGitHub;
+  const profile = useMemo(() => user ? {
+    id: user.uid, email: user.email || "", displayName: user.displayName || user.name || user.login,
+    username: user.username || user.login, photoURL: user.photoURL || user.avatar_url, bio: user.bio || "",
+    createdAt: user.createdAt || new Date().toISOString(),
+    preferences: {
+      theme: user.preferences?.theme || "system", notifications: user.preferences?.notifications ?? true,
+      autoAnalysis: user.preferences?.autoAnalysis ?? true, weeklySummary: user.preferences?.weeklySummary ?? true,
+      experimentalFeatures: user.preferences?.experimentalFeatures ?? false,
+    },
+  } : null, [user]);
 
   return {
-    id: Number(raw?.id) || 1,
-    login,
-    username: raw?.username || login,
-    name,
-    email: raw?.email || null,
-    avatar_url: avatar,
-    html_url: raw?.html_url || `https://github.com/${login}`,
-    public_repos: Number(raw?.public_repos) || 0,
-    bio: raw?.bio || null,
-    preferences: raw?.preferences || undefined,
-    // Compatibility fields
-    uid,
-    displayName: name,
-    photoURL: avatar,
+    user, loading, signInWithEmail, signUpWithEmail, requestPasswordReset,
+    loginWithGitHub, connectGitHub, signOut, updateUserProfile, deleteUserAccount,
+    isGitHubConnected: Boolean(user?.providers?.includes("github")), profile,
   };
 }
