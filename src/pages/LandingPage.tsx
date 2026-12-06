@@ -25,7 +25,14 @@ export function LandingPage() {
   const [loginError, setLoginError] = useState<string | null>(null);
   const [activeLoopIndex, setActiveLoopIndex] = useState(0);
   const [isLoopPaused, setIsLoopPaused] = useState(false);
-  const [showAuthPage, setShowAuthPage] = useState(false);
+  const [showAuthPage, setShowAuthPage] = useState(() => {
+    const query = new URLSearchParams(window.location.search);
+    const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+    return Boolean(
+      query.get("error_code") || query.get("error") ||
+      fragment.get("error_code") || fragment.get("error")
+    );
+  });
 
   const isPt = language === "pt";
 
