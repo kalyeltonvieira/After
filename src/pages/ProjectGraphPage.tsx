@@ -188,7 +188,7 @@ export function ProjectGraphPage() {
   }, [filteredNodes, mode]);
   const [manualPositions, setManualPositions] = useState<Map<string, Point>>(new Map());
   const graphPositions = useMemo(() => new Map([...positions, ...manualPositions]), [positions, manualPositions]);
-  const canvasWidth = Math.max(1120, (mode === "dependencies" ? 3 : 5) * 255 + 180);
+  const activeLayers = mode === "dependencies" ? ["Frontend", "Backend", "Infrastructure"] : ["Structure", "Frontend", "Backend", "Logic", "Infrastructure"];
   const canvasHeight = useMemo(() => {
     let maxY = 0;
     for (const point of graphPositions.values()) maxY = Math.max(maxY, point.y + 80);
@@ -505,13 +505,69 @@ export function ProjectGraphPage() {
                     {isPt ? "Arraste o canvas ou um nó · use Foco para isolar caminhos" : "Drag canvas or a node · use Focus to isolate paths"}
                   </div>
                 </div>
-                <svg width={canvasWidth * zoom} height={canvasHeight * zoom} viewBox={`0 0 ${canvasWidth} ${canvasHeight}`} style={{ transform: `translate(${pan.x}px, ${pan.y}px)`, transformOrigin: "0 0" }} className="absolute left-0 top-0 overflow-visible transition-transform duration-150" opacity={mode === "unified" ? 0 : 1}>
-                  <defs><marker id="project-graph-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b" /></marker></defs>
-                  {["Structure", "Frontend", "Backend", "Logic", "Infrastructure"].map((layer, index) => <g key={layer}><rect x={35 + index * 255} y={28} width={210} height={canvasHeight - 55} rx={18} fill="rgba(24,24,27,0.42)" stroke="rgba(63,63,70,0.55)" /><text x={55 + index * 255} y={55} fill="#71717a" fontSize="10" fontWeight="600" letterSpacing="2">{translateLayer(layer).toUpperCase()}</text></g>)}
-                  {visibleEdges.map((edge, index) => { const from = graphPositions.get(edge.from)!; const to = graphPositions.get(edge.to)!; const highlighted = selectedNode && (edge.from === selectedNode.id || edge.to === selectedNode.id); return <g key={edgeKey(edge, index)} opacity={selectedNode && !highlighted ? 0.12 : 0.72}><path d={`M ${from.x + 72} ${from.y + 22} C ${(from.x + to.x) / 2} ${from.y + 22}, ${(from.x + to.x) / 2} ${to.y + 22}, ${to.x - 72} ${to.y + 22}`} fill="none" stroke={highlighted ? "#38bdf8" : "#64748b"} strokeWidth={highlighted ? 2.4 : 1.2} markerEnd="url(#project-graph-arrow)" /><text x={(from.x + to.x) / 2} y={(from.y + to.y) / 2 + 14} textAnchor="middle" fill="#71717a" fontSize="8">{edge.label || "related"}</text></g>; })}
-                  {filteredNodes.map((node) => { const point = graphPositions.get(node.id); if (!point) return null; const color = nodeColors[node.type] || "#94a3b8"; const Icon = nodeIcon(node.type); const active = selectedNode?.id === node.id; const connected = connectedIds.has(node.id); return <g key={node.id} data-graph-node="true" transform={`translate(${point.x} ${point.y})`} onPointerDown={(event) => onNodePointerDown(event, node)} onDoubleClick={() => { if (node.filePath) setAiContext({ type: "file", label: node.filePath, path: node.filePath }); }} opacity={connected ? 1 : 0.18} className="cursor-pointer"><rect x={-72} y={-1} width={144} height={47} rx={12} fill={active ? "#172554" : "#18181b"} stroke={active ? "#38bdf8" : color} strokeWidth={active ? 2.4 : 1.2} /><circle cx={-53} cy={22} r={12} fill={`${color}22`} stroke={color} /><foreignObject x={-60} y={15} width={14} height={14}><Icon width={14} height={14} color={color} /></foreignObject><text x={-34} y={19} fill="#f4f4f5" fontSize="10" fontWeight="600">{shortLabel(node.label)}</text><text x={-34} y={34} fill="#71717a" fontSize="8">{node.type}{node.filePath ? ` · ${shortLabel(node.filePath, 20)}` : ""}</text></g>; })}
+                <canvas
+                  ref={graphCanvasRef}
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute inset-0 h-full w-full ${mode === "unified" ? "opacity-0" : "opacity-100"}`}
+                />
+                <svg
+                  width="100%"
+                  height="100%"
+                  viewBox={`0 0 ${viewportSize.width} ${viewportSize.height}`}
+                  className="absolute inset-0 h-full w-full overflow-hidden"
+                  style={{ touchAction: "none", opacity: mode === "unified" ? 0 : 1 }}
+                >
+                  <g transform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}>
+                    {activeLayers.map((layer, index) => (
+                      <g key={layer}>
+                        <rect
+                          x={35 + index * 255}
+                          y={28}
+                          width={210}
+                          height={canvasHeight - 55}
+                          rx={18}
+                          fill="rgba(24,24,27,0.42)"
+                          stroke="rgba(63,63,70,0.55)"
+                        />
+                        <text x={55 + index * 255} y={55} fill="#71717a" fontSize="10" fontWeight="600" letterSpacing="2">
+                          {translateLayer(layer).toUpperCase()}
+                        </text>
+                      </g>
+                    ))}
+                    {renderedNodes.map((node) => {
+                      const point = graphPositions.get(node.id);
+                      if (!point) return null;
+                      const color = nodeColors[node.type] || "#94a3b8";
+                      const Icon = nodeIcon(node.type);
+                      const active = selectedNode?.id === node.id;
+                      const connected = connectedIds.has(node.id);
+                      return (
+                        <g
+                          key={node.id}
+                          data-graph-node="true"
+                          transform={`translate(${point.x} ${point.y})`}
+                          onPointerDown={(event) => onNodePointerDown(event, node)}
+                          onDoubleClick={() => {
+                            if (node.filePath) setAiContext({ type: "file", label: node.filePath, path: node.filePath });
+                          }}
+                          opacity={connected ? 1 : 0.18}
+                          className="cursor-pointer"
+                        >
+                          <rect x={-72} y={-1} width={144} height={47} rx={12} fill={active ? "#172554" : "#18181b"} stroke={active ? "#38bdf8" : color} strokeWidth={active ? 2.4 : 1.2} />
+                          <circle cx={-53} cy={22} r={12} fill={`${color}22`} stroke={color} />
+                          <foreignObject x={-60} y={15} width={14} height={14}>
+                            <Icon width={14} height={14} color={color} />
+                          </foreignObject>
+                          <text x={-34} y={19} fill="#f4f4f5" fontSize="10" fontWeight="600">{shortLabel(node.label)}</text>
+                          <text x={-34} y={34} fill="#71717a" fontSize="8">
+                            {node.type}{node.filePath ? ` · ${shortLabel(node.filePath, 20)}` : ""}
+                          </text>
+                        </g>
+                      );
+                    })}
+                  </g>
                 </svg>
-                {mode === "unified" && <svg width={1450 * zoom} height={Math.max(620, 130 + Math.max(1, ...[...unifiedPositions.values()].map((point) => point.y + 85))) * zoom} viewBox="0 0 1450 900" style={{ transform: `translate(${pan.x}px, ${pan.y}px)`, transformOrigin: "0 0" }} className="absolute left-0 top-0 overflow-visible transition-transform duration-150">
+                {mode === "unified"                {mode === "unified" && <svg width={1450 * zoom} height={Math.max(620, 130 + Math.max(1, ...[...unifiedPositions.values()].map((point) => point.y + 85))) * zoom} viewBox="0 0 1450 900" style={{ transform: `translate(${pan.x}px, ${pan.y}px)`, transformOrigin: "0 0" }} className="absolute left-0 top-0 overflow-visible transition-transform duration-150">
                   <defs><marker id="unified-node-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="#71717a" /></marker></defs>
                   {unifiedConnections.map((connection, index) => { const from = unifiedPositions.get(connection.from); const to = unifiedPositions.get(connection.to); if (!from || !to) return null; return <g key={`${connection.from}:${connection.to}:${index}`}><path d={`M ${from.x + 86} ${from.y + 20} C ${(from.x + to.x) / 2} ${from.y + 20}, ${(from.x + to.x) / 2} ${to.y + 20}, ${to.x - 86} ${to.y + 20}`} fill="none" stroke="#52525b" strokeWidth="1.8" strokeDasharray={connection.label === "contains" ? "0" : "6 5"} markerEnd="url(#unified-node-arrow)" /><text x={(from.x + to.x) / 2} y={(from.y + to.y) / 2 - 5} fill="#a1a1aa" fontSize="8" textAnchor="middle">{connection.label}</text></g>; })}
                   {unifiedEntities.map((entity) => { const point = unifiedPositions.get(entity.id); if (!point) return null; const active = entity.source?.id === selectedNode?.id; return <g key={entity.id} data-graph-node="true" transform={`translate(${point.x} ${point.y})`} onPointerDown={(event) => { event.stopPropagation(); if (entity.source) selectNode(entity.source); }} className="cursor-pointer"><rect x={-86} y={-2} width={172} height={48} rx={5} fill={active ? "#172554" : "#27272a"} stroke={active ? "#38bdf8" : entity.color} strokeWidth={active ? 2.5 : 1.2} /><rect x={-86} y={-2} width={172} height={16} rx={5} fill={`${entity.color}cc`} /><text x={0} y={9} fill="#18181b" fontSize="9" fontWeight="700" textAnchor="middle">{shortLabel(entity.label, 25)}</text><circle cx={-86} cy={21} r={5} fill={entity.color} /><text x={-73} y={28} fill="#f4f4f5" fontSize="8">{entity.type}</text><text x={-73} y={39} fill="#a1a1aa" fontSize="7">{shortLabel(entity.subtitle, 26)}</text><circle cx={86} cy={21} r={5} fill="#d97706" /></g>; })}
