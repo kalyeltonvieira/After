@@ -1,7 +1,12 @@
 import { createClient } from "@supabase/supabase-js";
 
-const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL || "").trim().replace(/\/+$/, "");
-const publishableKey = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || import.meta.env.VITE_SUPABASE_ANON_KEY || "").trim();
+// This project-scoped URL and publishable key are safe for browser use.
+// Environment variables may override them for staging or another deployment.
+const DEFAULT_SUPABASE_URL = "https://gwdglanswgrcivskjfza.supabase.co";
+const DEFAULT_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_m_Qnph80z_bDsTMYzW6a3Q_XaicxbSb";
+
+const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL || DEFAULT_SUPABASE_URL).trim().replace(/\\/+$/, "");
+const publishableKey = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || import.meta.env.VITE_SUPABASE_ANON_KEY || DEFAULT_SUPABASE_PUBLISHABLE_KEY).trim();
 
 export const isSupabaseConfigured = Boolean(supabaseUrl && publishableKey);
 
