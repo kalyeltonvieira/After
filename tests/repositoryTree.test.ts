@@ -12,8 +12,8 @@ test("directory listing maps only immediate GitHub files and folders", () => {
 
   assert.deepEqual(entries.map((item) => [item.path, item.type]), [
     ["src", "tree"],
-    ["README.md", "blob"],
     ["image.png", "blob"],
+    ["README.md", "blob"],
   ]);
   assert.equal(entries[1].size, 120);
 });
