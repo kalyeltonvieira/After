@@ -13,7 +13,7 @@ export interface CodeSymbol {
 export interface CodeImport {
   specifier: string;
   line: number;
-  kind: "import" | "require" | "export";
+  kind: "import" | "require" | "export" | "module" | "package" | "static-import";
 }
 
 export interface CodeCall {
@@ -31,6 +31,7 @@ export interface CodeAnalysis {
   calls?: CodeCall[];
   certainty: Certainty;
   evidence: string[];
+  packageName?: string;
 }
 
 const detectLanguage = (p: string) => {
@@ -784,6 +785,10 @@ function rustAnalyze(path: string, source: string): CodeAnalysis {
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
 
+    if (token.value === "mod" && tokens[index + 1]?.kind === "identifier" && tokens[index + 2]?.value === ";") {
+      imports.push({ specifier: tokens[index + 1].value, line: lineAt(token.start), kind: "module" });
+    }
+
     if (token.value === "use") {
       let end = index + 1;
       while (end < tokens.length && tokens[end].value !== ";") end += 1;
@@ -850,16 +855,29 @@ function javaAnalyze(path: string, source: string): CodeAnalysis {
   const exports: string[] = [];
   const seen = new Set<string>();
   const classRanges: Array<{ name: string; start: number; end: number }> = [];
+  let packageName: string | undefined;
+
+  for (let index = 0; index < tokens.length; index += 1) {
+    if (tokens[index].value !== "package") continue;
+    let end = index + 1;
+    while (end < tokens.length && tokens[end].value !== ";") end += 1;
+    if (end < tokens.length) {
+      packageName = tokens.slice(index + 1, end).map((part) => part.value).join("");
+      if (packageName) imports.push({ specifier: packageName, line: lineAt(tokens[index].start), kind: "package" });
+      index = end;
+    }
+  }
 
   for (let index = 0; index < tokens.length; index += 1) {
     if (tokens[index].value !== "import") continue;
     let start = index + 1;
-    if (tokens[start]?.value === "static") start += 1;
+    const isStatic = tokens[start]?.value === "static";
+    if (isStatic) start += 1;
     let end = start;
     while (end < tokens.length && tokens[end].value !== ";") end += 1;
     if (end < tokens.length) {
       const specifier = tokens.slice(start, end).map((part) => part.value).join("");
-      if (specifier) imports.push({ specifier, line: lineAt(tokens[index].start), kind: "import" });
+      if (specifier) imports.push({ specifier, line: lineAt(tokens[index].start), kind: isStatic ? "static-import" : "import" });
       index = end;
     }
   }
@@ -955,6 +973,7 @@ function javaAnalyze(path: string, source: string): CodeAnalysis {
     imports: dedupe(imports),
     exports: dedupe(exports),
     certainty: "INFERRED",
+    packageName,
     evidence: [
       "Java token and class/member structure parser used (not a full javac compiler AST)",
       symbols.length + " classes, interfaces, records, enums, constructors, and methods detected",
