@@ -6,19 +6,7 @@ import {
   Copy, Check, GitCompare, MessageSquare, Save, ChevronRight, Clock3, Folder,
   AlertTriangle, RotateCcw, ChevronDown, Loader2,
 } from "lucide-react";
-import Prism from "prismjs";
-import "prismjs/components/prism-clike";
-import "prismjs/components/prism-javascript";
-import "prismjs/components/prism-typescript";
-import "prismjs/components/prism-jsx";
-import "prismjs/components/prism-tsx";
-import "prismjs/components/prism-css";
-import "prismjs/components/prism-json";
-import "prismjs/components/prism-markdown";
-import "prismjs/components/prism-bash";
-import "prismjs/components/prism-python";
-import "prismjs/components/prism-yaml";
-import "prismjs/components/prism-sql";
+import { highlightPrismLine, preparePrismForPath } from "../lib/prismLoader";
 import { useProject } from "../context/ProjectContext";
 import { useAuth } from "../lib/auth";
 import { useLanguage } from "../context/LanguageContext";
@@ -65,32 +53,17 @@ const prismLineCache = new Map<string, string>();
 
 function highlightLine(line: string, language: string): string {
   if (!line || !line.trim()) return line ? escapeHtml(line) : "&nbsp;";
+  // Avoid blocking the main thread on generated/minified one-line files.
+  if (line.length > 20_000) return escapeHtml(line);
   const cacheKey = `${language}\\0${line}`;
   const cached = prismLineCache.get(cacheKey);
   if (cached !== undefined) return cached;
-  // Avoid blocking the main thread on generated/minified one-line files.
-  if (line.length > 20_000) return escapeHtml(line);
-  const lang = language.toLowerCase();
-  const grammar =
-    Prism.languages[lang] ||
-    (lang === "typescript-react" ? Prism.languages.tsx : null) ||
-    (lang === "javascript-react" ? Prism.languages.jsx : null) ||
-    Prism.languages.typescript ||
-    Prism.languages.javascript ||
-    Prism.languages.clike;
 
-  if (!grammar) {
-    return escapeHtml(line);
-  }
-
-  try {
-    const highlighted = Prism.highlight(line, grammar, lang) || "&nbsp;";
-    if (prismLineCache.size >= 12_000) prismLineCache.delete(prismLineCache.keys().next().value as string);
-    prismLineCache.set(cacheKey, highlighted);
-    return highlighted;
-  } catch {
-    return escapeHtml(line);
-  }
+  const highlighted = highlightPrismLine(line, language.toLowerCase());
+  if (highlighted === null) return escapeHtml(line);
+  if (prismLineCache.size >= 12_000) prismLineCache.delete(prismLineCache.keys().next().value as string);
+  prismLineCache.set(cacheKey, highlighted);
+  return highlighted;
 }
 
 function languageFromPath(path: string): string {
@@ -267,6 +240,7 @@ export function RepositoryPage() {
   const [loading, setLoading] = useState(false);
   const [fileLoading, setFileLoading] = useState(false);
   const [fileHistoryLoading, setFileHistoryLoading] = useState(false);
+  const [syntaxReady, setSyntaxReady] = useState(false);
   const [showFileHistory, setShowFileHistory] = useState(false);
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set());
   const [loadedTreeDirs, setLoadedTreeDirs] = useState<Set<string>>(new Set());
@@ -1008,6 +982,20 @@ export function RepositoryPage() {
   const lineCount = codeLines.length;
   const codeLanguage = data.file?.path ? languageFromPath(data.file.path) : "text";
   const codeLineHeight = 20;
+
+  useEffect(() => {
+    const path = data.file?.path;
+    if (!path || !data.file?.content || binaryExtension(path) === "csv" || data.file?.isBinary) {
+      setSyntaxReady(false);
+      return;
+    }
+    let active = true;
+    setSyntaxReady(false);
+    void preparePrismForPath(path)
+      .then(() => { if (active) setSyntaxReady(true); })
+      .catch(() => { if (active) setSyntaxReady(false); });
+    return () => { active = false; };
+  }, [data.file?.path, data.file?.content, data.file?.isBinary]);
   const codeHeaderHeight = showBlame ? 36 : 0;
   const codeWindow = useMemo(() => {
     const viewportHeight = 720;
@@ -1374,7 +1362,7 @@ export function RepositoryPage() {
                           </span>
                           <code
                             className={`whitespace-pre px-3 text-[12px] leading-5 language-${fileLang}`}
-                            dangerouslySetInnerHTML={{ __html: highlightLine(line, fileLang) }}
+                            dangerouslySetInnerHTML={{ __html: syntaxReady ? highlightLine(line, fileLang) : escapeHtml(line) }}
                           />
                         </div>
                       );
