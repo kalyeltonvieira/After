@@ -26,6 +26,13 @@ const SENSITIVE_EXACT_NAMES = new Set([
   "firebase-adminsdk.json",
   "jwt.key",
   "privkey.pem",
+  ".npmrc",
+  ".pypirc",
+  ".netrc",
+  ".git-credentials",
+  ".dockercfg",
+  ".htpasswd",
+  "terraform.tfvars",
 ]);
 
 const SENSITIVE_EXTENSIONS = new Set([
@@ -38,6 +45,10 @@ const SENSITIVE_EXTENSIONS = new Set([
   ".jks",
   ".der",
   ".crt",
+  ".asc",
+  ".gpg",
+  ".mobileprovision",
+  ".tfstate",
 ]);
 
 const SENSITIVE_PATTERNS = [
@@ -49,16 +60,31 @@ const SENSITIVE_PATTERNS = [
   /.*\.pem$/i,
   /.*credentials.*\.json$/i,
   /.*secret.*\.json$/i,
+  /^\.npmrc$/i,
+  /^\.pypirc$/i,
+  /^\.netrc$/i,
+  /^\.git-credentials$/i,
+  /^\.dockercfg$/i,
+  /^terraform\.tfvars(?:\..+)?$/i,
+  /.*\.tfstate(?:\.backup)?$/i,
+  /.*\.secret(?:\.[^/]*)?$/i,
+  /.*credentials.*\.(?:json|ya?ml|toml)$/i,
 ];
 
 // Patterns inside content that resemble secrets/tokens
 const CONTENT_SECRET_PATTERNS = [
-  /gh[pousr]_[A-Za-z0-9_]{36,}/g, // GitHub tokens
-  /ey[A-Za-z0-9-_]+\.ey[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+/g, // JWT
-  /(?:AIza[0-9A-Za-z-_]{35})/g, // Google API key
-  /(?:sk-[a-zA-Z0-9]{32,})/g, // OpenAI/Gemini/generic sk
-  /AKIA[0-9A-Z]{16}/g, // AWS Access Key
-  /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/g,
+  /gh[pousr]_[A-Za-z0-9_]{20,}/gi,
+  /github_pat_[A-Za-z0-9_]{20,}/gi,
+  /xox[baprs]-[A-Za-z0-9-]{10,}/gi,
+  /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+  /AIza[0-9A-Za-z_-]{20,}/g,
+  /sk-[a-zA-Z0-9]{20,}/g,
+  /AKIA[0-9A-Z]{16}/g,
+  /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----[\\s\\S]*?-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----/g,
+  /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----/g,
+  /((?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key|password|passwd|authorization)\\s*[:=]\\s*)(["']?)[^\\s"'\\x60,;]{8,}/gi,
+  /(Bearer\\s+)[A-Za-z0-9._~+/-]{16,}/gi,
+  /(\\b[a-z][a-z0-9+.-]*:\\/\\/[^:\\s/@]+:)[^@\\s/]+(@)/gi,
 ];
 
 /**
@@ -121,9 +147,52 @@ export function redactSecrets(content: string): string {
   if (!content || typeof content !== "string") return "";
   let redacted = content;
   for (const pattern of CONTENT_SECRET_PATTERNS) {
-    redacted = redacted.replace(pattern, "[REDACTED_SECRET]");
+    redacted = redacted.replace(pattern, (...args: string[]) => {
+      const match = args[0] || "";
+      const prefix = args[1] || "";
+      const suffix = args[3] || "";
+      if (prefix && match.startsWith(prefix)) {
+        return `${prefix}[REDACTED_SECRET]${suffix}`;
+      }
+      return "[REDACTED_SECRET]";
+    });
   }
   return redacted;
+}
+
+/**
+ * Sanitizes structured repository evidence before it is serialized into an AI prompt.
+ * Any object that identifies a sensitive file is excluded entirely; all remaining
+ * strings are scrubbed for credentials and private-key material.
+ */
+export function sanitizeAIData<T>(value: T): T {
+  if (typeof value === "string") return redactSecrets(value) as T;
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => sanitizeAIData(item))
+      .filter((item) => item !== undefined) as T;
+  }
+  if (value === null || typeof value !== "object") return value;
+
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return value;
+
+  const record = value as Record<string, unknown>;
+  const filePathKeys = ["path", "filePath", "file_path", "filename", "file_name"];
+  for (const key of filePathKeys) {
+    const candidate = record[key];
+    if (typeof candidate === "string" && isSensitiveFilePath(candidate)) {
+      return undefined as T;
+    }
+  }
+
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(record)) {
+    if (item === undefined) continue;
+    const next = sanitizeAIData(item);
+    if (next !== undefined) sanitized[key] = next;
+  }
+  return sanitized as T;
 }
 
 /**
