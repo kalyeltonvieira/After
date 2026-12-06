@@ -152,6 +152,13 @@ function tsAnalyze(path: string, source: string): CodeAnalysis {
       ts.isStringLiteral(n.arguments[0])
     ) {
       imports.push({ specifier: n.arguments[0].text, line, kind: "require" });
+    } else if (
+      ts.isCallExpression(n) &&
+      n.expression.kind === ts.SyntaxKind.ImportKeyword &&
+      n.arguments[0] &&
+      ts.isStringLiteralLike(n.arguments[0])
+    ) {
+      imports.push({ specifier: n.arguments[0].text, line, kind: "import" });
     } else if (ts.isCallExpression(n)) {
       if (ts.isIdentifier(n.expression)) {
         calls.push({ callee: n.expression.text, line });
