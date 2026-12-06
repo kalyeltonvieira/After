@@ -290,8 +290,22 @@ export function GitHubAuthPage({ onBackToLanding, onComplete }: GitHubAuthPagePr
                       <span>{isPt ? "Carregando repositórios do seu perfil..." : "Loading repositories from your profile..."}</span>
                     </div>
                   ) : filteredRepos.length === 0 ? (
-                    <div className="py-12 text-center text-zinc-500 text-xs">
-                      {isPt ? "Nenhum repositório encontrado com esse filtro." : "No repository matched your filter."}
+                    <div className="py-12 text-center text-zinc-500 text-xs flex flex-col items-center gap-3">
+                      <span>{repos.length === 0
+                        ? (isPt ? "Conecte o GitHub para importar seus repositórios." : "Connect GitHub to import your repositories.")
+                        : (isPt ? "Nenhum repositório encontrado com esse filtro." : "No repository matched your filter.")}</span>
+                      {repos.length === 0 && (
+                        <button
+                          type="button"
+                          onClick={() => void handleGitHubLogin()}
+                          disabled={isLoggingIn}
+                          className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-xs font-semibold text-zinc-950 hover:bg-zinc-200 disabled:opacity-50 transition-colors"
+                        >
+                          {isLoggingIn ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Github className="w-3.5 h-3.5" />}
+                          {isPt ? "Conectar GitHub" : "Connect GitHub"}
+                        </button>
+                      )}
+                      {loginError && <span className="text-red-400">{loginError}</span>}
                     </div>
                   ) : (
                     filteredRepos.map((repo) => {
