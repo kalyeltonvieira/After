@@ -9,7 +9,8 @@ import { fileURLToPath } from "url";
 import { createServer as createViteServer } from "vite";
 import { apiRouter } from "./server/app.ts";
 import { githubWebhookHandler } from "./server/routes/githubWebhook.ts";
-import { recoverQueuedIncrementalAnalyses } from "./server/services/incrementalAnalysis.ts";
+import { recoverQueuedIncrementalAnalyses, startIncrementalAnalysisWorker } from "./server/services/incrementalAnalysis.ts";
+import { isSupabaseAdminConfigured } from "./server/supabaseAdmin.ts";
 import { requestIdMiddleware } from "./server/observability.ts";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -28,10 +29,14 @@ process.on("uncaughtException", (error: any) => {
 });
 
 async function startServer() {
-  if (process.env.NODE_ENV === "production" && !process.env.AFTER_DATA_DIR?.trim()) {
-    console.warn(
-      "AFTER_DATA_DIR is not set. The default .after-data store may be lost when an ephemeral container restarts or is replaced. Mount persistent storage and set AFTER_DATA_DIR."
+  const durableStorageEnabled = isSupabaseAdminConfigured();
+  if (process.env.NODE_ENV === "production" && !durableStorageEnabled) {
+    throw new Error(
+      "Production startup blocked: set SUPABASE_SERVICE_ROLE_KEY on the server. AFTER no longer accepts ephemeral local files as its production database."
     );
+  }
+  if (!durableStorageEnabled) {
+    console.warn("AFTER is using the legacy local JSON store. Configure SUPABASE_SERVICE_ROLE_KEY to enable durable Supabase storage and the distributed analysis queue.");
   }
 
   const app = express();
@@ -91,14 +96,21 @@ async function startServer() {
 
   const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`AFTER server running on http://0.0.0.0:${PORT}`);
-    void recoverAnalysisJobs();
+    void recoverAnalysisJobs().finally(() => {
+      if (durableStorageEnabled) {
+        startIncrementalAnalysisWorker();
+        console.log("AFTER durable PGMQ analysis worker started.");
+      }
+    });
   });
 
-  // Keep looking for retries and jobs whose worker lease expired after a crash.
-  const recoveryTimer = setInterval(() => {
-    void recoverAnalysisJobs();
-  }, 15_000);
-  recoveryTimer.unref?.();
+  // The local fallback still needs periodic recovery. PGMQ retries messages
+  // automatically in production, so scanning every project every few seconds
+  // would only add unnecessary database traffic.
+  const recoveryTimer = durableStorageEnabled
+    ? null
+    : setInterval(() => { void recoverAnalysisJobs(); }, 15_000);
+  recoveryTimer?.unref?.();
 
   server.on("error", (err: any) => {
     if (err?.code === "EADDRINUSE") {
@@ -110,7 +122,7 @@ async function startServer() {
   });
 
   const shutdown = () => {
-    clearInterval(recoveryTimer);
+    if (recoveryTimer) clearInterval(recoveryTimer);
     server.close(() => process.exit(0));
   };
   process.on("SIGTERM", shutdown);

@@ -4,6 +4,7 @@ import { getPersistentGitHubToken } from "../githubSession.js";
 import { parseGitHubRepo, getCompleteRepositoryTree, getGitBlobContent } from "./githubService.js";
 import { matchingWatchTargets, normalizeBranchRef } from "./observation.js";
 import { persistGraphSnapshot } from "./graphStore.js";
+import { getSupabaseAdminClient, isSupabaseAdminConfigured } from "../supabaseAdmin.js";
 import { analyzeSource } from "./codeAnalyzer.js";
 import { fileGraphNodeId, symbolGraphNodeId } from "./graphIds.js";
 import { createDependencyResolver } from "./dependencyResolver.js";
@@ -34,6 +35,9 @@ const ACTIVE_JOB_STATUSES = new Set(["fetching", "analyzing", "building_graph"])
 const JOB_LEASE_MS = 2 * 60_000;
 const JOB_HEARTBEAT_MS = 30_000;
 const MAX_JOB_ATTEMPTS = 3;
+const QUEUE_VISIBILITY_SECONDS = 180;
+let durableQueuePollTimer: ReturnType<typeof setInterval> | null = null;
+let durableQueuePolling = false;
 
 export async function cancelIncrementalAnalysesForOwner(ownerId: string): Promise<number> {
   if (!ownerId) return 0;
@@ -87,7 +91,10 @@ export function isRecoverableIncrementalJob(job: Record<string, any>, now = Date
   return !Number.isFinite(lastUpdate) || now - lastUpdate >= JOB_LEASE_MS;
 }
 
-function scheduleIncrementalAnalysis(input: IncrementalInput & { jobId: string }): boolean {
+function scheduleIncrementalAnalysis(
+  input: IncrementalInput & { jobId: string },
+  queueMessageId?: number,
+): boolean {
   if (cancelledOwnerIds.has(input.ownerId) || scheduledJobIds.has(input.jobId)) return false;
   scheduledJobIds.add(input.jobId);
 
@@ -95,7 +102,140 @@ function scheduleIncrementalAnalysis(input: IncrementalInput & { jobId: string }
   let task: Promise<void>;
   task = previous
     .catch(() => undefined)
-    .then(() => runIncrementalAnalysis(input))
+    .then(async () => {
+      let projectLeaseClaimed = false;
+      let leaseHeartbeat: ReturnType<typeof setInterval> | null = null;
+      const admin = queueMessageId && isSupabaseAdminConfigured()
+        ? getSupabaseAdminClient()
+        : null;
+
+      try {
+        if (cancelledOwnerIds.has(input.ownerId)) {
+          if (admin && queueMessageId) {
+            await admin.rpc("after_archive_analysis", {
+              p_message_id: queueMessageId,
+              p_job_id: input.jobId,
+              p_status: "failed",
+              p_error: "Account was deleted before this job could run.",
+            });
+          }
+          return;
+        }
+
+        if (admin && queueMessageId) {
+          const { data: claimed, error } = await admin.rpc("after_claim_project_lease", {
+            p_project_id: input.projectId,
+            p_owner_id: input.ownerId,
+            p_worker_id: workerId,
+            p_lease_seconds: QUEUE_VISIBILITY_SECONDS,
+          });
+          if (error) throw new Error(`Could not acquire the distributed project lease: ${error.message}`);
+          projectLeaseClaimed = claimed === true;
+          if (!projectLeaseClaimed) {
+            await admin.rpc("after_reschedule_analysis", {
+              p_message_id: queueMessageId,
+              p_job_id: input.jobId,
+              p_delay_seconds: 45,
+              p_error: "Another worker currently holds the project's analysis lease.",
+            });
+            return;
+          }
+
+          leaseHeartbeat = setInterval(() => {
+            void Promise.all([
+              admin.rpc("after_renew_project_lease", {
+                p_project_id: input.projectId,
+                p_worker_id: workerId,
+                p_lease_seconds: QUEUE_VISIBILITY_SECONDS,
+              }),
+              admin.rpc("after_extend_analysis_message", {
+                p_message_id: queueMessageId,
+                p_seconds: QUEUE_VISIBILITY_SECONDS,
+              }),
+            ]).then((results) => {
+              for (const result of results) {
+                if (result.error) console.warn("Could not extend durable analysis lease:", result.error.message);
+              }
+            }).catch((error) => {
+              console.warn("Could not renew durable analysis lease:", error?.message || error);
+            });
+          }, JOB_HEARTBEAT_MS);
+          leaseHeartbeat.unref?.();
+        }
+
+        try {
+          const completed = await runIncrementalAnalysis(input);
+          if (admin && queueMessageId && !completed) {
+            await admin.rpc("after_reschedule_analysis", {
+              p_message_id: queueMessageId,
+              p_job_id: input.jobId,
+              p_delay_seconds: 45,
+              p_error: "Analysis job is already being processed or its claim is not yet available.",
+            });
+            return;
+          }
+          if (admin && queueMessageId) {
+            const { error } = await admin.rpc("after_archive_analysis", {
+              p_message_id: queueMessageId,
+              p_job_id: input.jobId,
+              p_status: "completed",
+              p_error: null,
+            });
+            if (error) throw new Error(`Could not acknowledge completed analysis job: ${error.message}`);
+          }
+        } catch (error: any) {
+          if (admin && queueMessageId) {
+            if (cancelledOwnerIds.has(input.ownerId)) {
+              await admin.rpc("after_archive_analysis", {
+                p_message_id: queueMessageId,
+                p_job_id: input.jobId,
+                p_status: "failed",
+                p_error: "Account deletion cancelled this analysis.",
+              });
+            } else {
+              let job: any = null;
+              try {
+                const project = await getProjectDoc(input.projectId);
+                job = Array.isArray(project?.analysisJobs)
+                  ? project.analysisJobs.find((item: any) => item.id === input.jobId)
+                  : null;
+              } catch {}
+              const retryPending = job?.status === "queued" && job?.retryable !== false;
+              if (retryPending) {
+                const nextAttempt = Date.parse(String(job.nextAttemptAt || ""));
+                const delaySeconds = Number.isFinite(nextAttempt)
+                  ? Math.max(15, Math.min(900, Math.ceil((nextAttempt - Date.now()) / 1000)))
+                  : 30;
+                const { error: retryError } = await admin.rpc("after_reschedule_analysis", {
+                  p_message_id: queueMessageId,
+                  p_job_id: input.jobId,
+                  p_delay_seconds: delaySeconds,
+                  p_error: String(error?.message || "Analysis failed and will be retried.").slice(0, 2000),
+                });
+                if (retryError) console.error("Could not reschedule failed analysis job:", retryError.message);
+              } else {
+                await admin.rpc("after_archive_analysis", {
+                  p_message_id: queueMessageId,
+                  p_job_id: input.jobId,
+                  p_status: "failed",
+                  p_error: String(error?.message || "Analysis failed.").slice(0, 2000),
+                });
+              }
+            }
+          }
+          throw error;
+        }
+      } finally {
+        if (leaseHeartbeat) clearInterval(leaseHeartbeat);
+        if (admin && projectLeaseClaimed) {
+          const { error } = await admin.rpc("after_release_project_lease", {
+            p_project_id: input.projectId,
+            p_worker_id: workerId,
+          });
+          if (error) console.warn("Could not release distributed project lease:", error.message);
+        }
+      }
+    })
     .catch((error) => {
       console.warn("Incremental analysis worker failed:", error?.message || error);
     })
@@ -109,6 +249,63 @@ function scheduleIncrementalAnalysis(input: IncrementalInput & { jobId: string }
 
   projectQueues.set(input.projectId, task);
   projectQueueOwners.set(input.projectId, input.ownerId);
+  return true;
+}
+
+export function startIncrementalAnalysisWorker(): boolean {
+  if (!isSupabaseAdminConfigured()) return false;
+  if (durableQueuePollTimer) return true;
+
+  const poll = async () => {
+    if (durableQueuePolling) return;
+    durableQueuePolling = true;
+    try {
+      const admin = getSupabaseAdminClient();
+      const { data, error } = await admin.rpc("after_dequeue_analysis", {
+        p_visibility_timeout: QUEUE_VISIBILITY_SECONDS,
+      });
+      if (error) throw new Error(error.message);
+      const record = Array.isArray(data) ? data[0] : null;
+      if (!record) return;
+
+      const payload = record.message || {};
+      const input: IncrementalInput & { jobId: string } = {
+        jobId: String(payload.jobId || ""),
+        projectId: String(payload.projectId || ""),
+        ownerId: String(payload.ownerId || ""),
+        branch: String(payload.branch || ""),
+        changedFiles: Array.isArray(payload.changedFiles)
+          ? payload.changedFiles.filter((value: unknown): value is string => typeof value === "string")
+          : [],
+        removedFiles: Array.isArray(payload.removedFiles)
+          ? payload.removedFiles.filter((value: unknown): value is string => typeof value === "string")
+          : [],
+        commitSha: typeof payload.commitSha === "string" && payload.commitSha ? payload.commitSha : undefined,
+        deliveryId: typeof payload.deliveryId === "string" ? payload.deliveryId : undefined,
+      };
+      const messageId = Number(record.msg_id);
+
+      if (!input.jobId || !input.projectId || !input.ownerId || !Number.isSafeInteger(messageId)) {
+        await admin.rpc("after_archive_analysis", {
+          p_message_id: messageId,
+          p_job_id: input.jobId || "invalid-message",
+          p_status: "failed",
+          p_error: "Queue message did not contain a valid analysis job payload.",
+        });
+        return;
+      }
+
+      scheduleIncrementalAnalysis(input, messageId);
+    } catch (error: any) {
+      console.warn("Durable analysis queue poll failed:", error?.message || error);
+    } finally {
+      durableQueuePolling = false;
+    }
+  };
+
+  void poll();
+  durableQueuePollTimer = setInterval(() => void poll(), 2500);
+  durableQueuePollTimer.unref?.();
   return true;
 }
 
@@ -188,30 +385,29 @@ async function setJob(projectId: string, jobId: string, patch: Record<string, an
   const updated = await updateProjectDoc(projectId, (project) => {
     if (!project) return null;
     const jobs = Array.isArray(project.analysisJobs) ? project.analysisJobs : [];
-    const existing = jobs.find((job: any) => job.id === jobId) || {
-      id: jobId,
-      projectId,
-    };
-    const nextJob = {
-      ...existing,
-      ...patch,
-      id: jobId,
-      projectId,
-      updatedAt: now,
-    };
-    const nextJobs = compactAnalysisJobs([
-      nextJob,
-      ...jobs.filter((job: any) => job.id !== jobId),
-    ]);
-
-    return {
-      ...project,
-      analysisJobs: nextJobs,
-      updatedAt: now,
-    };
+    const existing = jobs.find((job: any) => job.id === jobId) || { id: jobId, projectId };
+    const nextJob = { ...existing, ...patch, id: jobId, projectId, updatedAt: now };
+    const nextJobs = compactAnalysisJobs([nextJob, ...jobs.filter((job: any) => job.id !== jobId)]);
+    return { ...project, analysisJobs: nextJobs, updatedAt: now };
   });
 
   if (!updated) throw new Error("Project no longer exists.");
+
+  if (isSupabaseAdminConfigured()) {
+    const jobUpdate: Record<string, any> = { updated_at: now };
+    if (typeof patch.status === "string") jobUpdate.status = patch.status;
+    if (typeof patch.attemptCount === "number") jobUpdate.attempt_count = patch.attemptCount;
+    if (typeof patch.maxAttempts === "number") jobUpdate.max_attempts = patch.maxAttempts;
+    if (patch.nextAttemptAt !== undefined) jobUpdate.scheduled_at = patch.nextAttemptAt;
+    if (patch.leaseExpiresAt !== undefined) jobUpdate.lease_expires_at = patch.leaseExpiresAt;
+    if (patch.heartbeatAt !== undefined) jobUpdate.heartbeat_at = patch.heartbeatAt;
+    if (patch.error !== undefined) jobUpdate.last_error = patch.error;
+    const { error } = await getSupabaseAdminClient()
+      .from("after_analysis_jobs")
+      .update(jobUpdate)
+      .eq("job_id", jobId);
+    if (error) throw new Error(`Could not persist analysis job state: ${error.message}`);
+  }
 }
 
 function makeFileNode(path: string) {
@@ -241,12 +437,14 @@ export async function enqueueIncrementalAnalysis(input: IncrementalInput) {
   const existingJobs = Array.isArray(project.analysisJobs) ? project.analysisJobs : [];
   const existing = existingJobs.find((job: any) => job.id === jobId);
   if (existing && (existing.status === "queued" || ACTIVE_JOB_STATUSES.has(String(existing.status)))) {
-    scheduleIncrementalAnalysis({
-      ...input,
-      changedFiles: Array.isArray(existing.changedFiles) ? existing.changedFiles : input.changedFiles,
-      removedFiles: Array.isArray(existing.removedFiles) ? existing.removedFiles : input.removedFiles,
-      jobId,
-    });
+    if (!isSupabaseAdminConfigured()) {
+      scheduleIncrementalAnalysis({
+        ...input,
+        changedFiles: Array.isArray(existing.changedFiles) ? existing.changedFiles : input.changedFiles,
+        removedFiles: Array.isArray(existing.removedFiles) ? existing.removedFiles : input.removedFiles,
+        jobId,
+      });
+    }
     return { jobId, queued: false };
   }
 
@@ -275,12 +473,30 @@ export async function enqueueIncrementalAnalysis(input: IncrementalInput) {
     updatedAt: now,
   };
   await saveProjectDoc(input.projectId, {
-    analysisJobs: compactAnalysisJobs([
-      job,
-      ...existingJobs.filter((item: any) => item.id !== jobId),
-    ]),
+    analysisJobs: compactAnalysisJobs([job, ...existingJobs.filter((item: any) => item.id !== jobId)]),
     updatedAt: now,
   }, { merge: true });
+
+  if (isSupabaseAdminConfigured()) {
+    const { data, error } = await getSupabaseAdminClient().rpc("after_enqueue_analysis", {
+      p_job_id: jobId,
+      p_project_id: input.projectId,
+      p_owner_id: input.ownerId,
+      p_payload: {
+        jobId,
+        projectId: input.projectId,
+        ownerId: input.ownerId,
+        branch: input.branch,
+        changedFiles: job.changedFiles,
+        removedFiles: job.removedFiles,
+        commitSha: input.commitSha || null,
+        deliveryId: input.deliveryId || null,
+      },
+      p_scheduled_at: now,
+    });
+    if (error) throw new Error(`Could not enqueue durable analysis job: ${error.message}`);
+    return { jobId, queued: data?.queued !== false };
+  }
 
   scheduleIncrementalAnalysis({ ...input, jobId });
   return { jobId, queued: true };
@@ -323,6 +539,22 @@ async function claimIncrementalJob(input: IncrementalInput & { jobId: string }):
     };
   });
 
+  if (attemptCount !== null && isSupabaseAdminConfigured()) {
+    const { error } = await getSupabaseAdminClient()
+      .from("after_analysis_jobs")
+      .update({
+        status: "fetching",
+        attempt_count: attemptCount,
+        max_attempts: MAX_JOB_ATTEMPTS,
+        lease_expires_at: new Date(now + JOB_LEASE_MS).toISOString(),
+        heartbeat_at: new Date(now).toISOString(),
+        updated_at: new Date(now).toISOString(),
+        last_error: null,
+      })
+      .eq("job_id", input.jobId);
+    if (error) throw new Error(`Could not claim durable analysis job: ${error.message}`);
+  }
+
   return attemptCount;
 }
 
@@ -346,15 +578,27 @@ async function renewIncrementalJobLease(projectId: string, jobId: string): Promi
       analysisJobs: compactAnalysisJobs([renewed, ...jobs.filter((job: any) => job.id !== jobId)]),
     };
   });
+
+  if (isSupabaseAdminConfigured()) {
+    const { error } = await getSupabaseAdminClient()
+      .from("after_analysis_jobs")
+      .update({
+        lease_expires_at: new Date(now + JOB_LEASE_MS).toISOString(),
+        heartbeat_at: new Date(now).toISOString(),
+        updated_at: new Date(now).toISOString(),
+      })
+      .eq("job_id", jobId);
+    if (error) throw new Error(`Could not persist analysis lease heartbeat: ${error.message}`);
+  }
 }
 
-async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string }) {
-  if (cancelledOwnerIds.has(input.ownerId)) return;
+async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string }): Promise<boolean> {
+  if (cancelledOwnerIds.has(input.ownerId)) return false;
   let attemptCount = 0;
   let leaseHeartbeat: ReturnType<typeof setInterval> | null = null;
   try {
     const claimedAttempt = await claimIncrementalJob(input);
-    if (!claimedAttempt) return;
+    if (!claimedAttempt) return false;
     attemptCount = claimedAttempt;
     assertOwnerNotCancelled(input.ownerId);
 
@@ -813,6 +1057,7 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
       nextAttemptAt: null,
       summary: `Reprocessed ${changed.size} changed file(s) and updated the persisted Product Graph.` + securityScanSummary,
     });
+    return true;
   } catch (error: any) {
     if (attemptCount > 0 && !cancelledOwnerIds.has(input.ownerId)) {
       const now = new Date();
@@ -844,7 +1089,7 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
 export async function recoverQueuedIncrementalAnalyses() {
   let projects: Array<Record<string, any>>;
   try {
-    projects = await listAllProjects(5000);
+    projects = await listAllProjects(10_000);
   } catch (error: any) {
     console.warn("Could not scan projects for recoverable analysis jobs:", error?.message || error);
     return 0;
@@ -855,47 +1100,61 @@ export async function recoverQueuedIncrementalAnalyses() {
 
   for (const project of projects) {
     const jobs = Array.isArray(project.analysisJobs) ? project.analysisJobs : [];
-
     for (const job of jobs) {
       if (!isRecoverableIncrementalJob(job, now)) continue;
 
       const projectId = String(job.projectId || project.id || "");
       const jobId = String(job.id || "");
-      if (!projectId || !jobId) continue;
+      const ownerId = String(job.ownerId || project.ownerId || "");
+      if (!projectId || !jobId || !ownerId) continue;
 
       if (ACTIVE_JOB_STATUSES.has(String(job.status))) {
+        const nowIso = new Date().toISOString();
+        let recoveredThisJob = false;
         await updateProjectDoc(projectId, (current) => {
+          recoveredThisJob = false;
           if (!current) return null;
           const currentJobs = Array.isArray(current.analysisJobs) ? current.analysisJobs : [];
           const currentJob = currentJobs.find((item: any) => item.id === jobId);
           if (!currentJob || !ACTIVE_JOB_STATUSES.has(String(currentJob.status))) return current;
           const leaseExpiresAt = Date.parse(String(currentJob.leaseExpiresAt || ""));
           if (Number.isFinite(leaseExpiresAt) && leaseExpiresAt > Date.now()) return current;
-
+          recoveredThisJob = true;
           const recoveredJob = {
             ...currentJob,
             status: "queued",
             workerId: null,
             leaseExpiresAt: null,
-            heartbeatAt: new Date().toISOString(),
-            nextAttemptAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+            heartbeatAt: nowIso,
+            nextAttemptAt: nowIso,
+            updatedAt: nowIso,
             error: currentJob.error || "Recovered after the previous worker stopped unexpectedly.",
           };
           return {
             ...current,
-            analysisJobs: compactAnalysisJobs([
-              recoveredJob,
-              ...currentJobs.filter((item: any) => item.id !== jobId),
-            ]),
+            analysisJobs: compactAnalysisJobs([recoveredJob, ...currentJobs.filter((item: any) => item.id !== jobId)]),
           };
         });
+
+        if (recoveredThisJob && isSupabaseAdminConfigured()) {
+          const { error } = await getSupabaseAdminClient()
+            .from("after_analysis_jobs")
+            .update({
+              status: "queued",
+              scheduled_at: nowIso,
+              lease_expires_at: null,
+              heartbeat_at: nowIso,
+              updated_at: nowIso,
+            })
+            .eq("job_id", jobId);
+          if (error) console.warn("Could not recover durable analysis job status:", error.message);
+        }
       }
 
       const input: IncrementalInput & { jobId: string } = {
         jobId,
         projectId,
-        ownerId: String(job.ownerId),
+        ownerId,
         branch: String(job.branch || project.branch || project.defaultBranch || ""),
         changedFiles: Array.isArray(job.changedFiles) ? job.changedFiles.filter((value: any) => typeof value === "string") : [],
         removedFiles: Array.isArray(job.removedFiles) ? job.removedFiles.filter((value: any) => typeof value === "string") : [],
@@ -903,7 +1162,24 @@ export async function recoverQueuedIncrementalAnalyses() {
         deliveryId: job.id,
       };
 
-      if (scheduleIncrementalAnalysis(input)) recovered += 1;
+      if (isSupabaseAdminConfigured()) {
+        const { data, error } = await getSupabaseAdminClient().rpc("after_enqueue_analysis", {
+          p_job_id: jobId,
+          p_project_id: projectId,
+          p_owner_id: ownerId,
+          p_payload: input,
+          p_scheduled_at: new Date().toISOString(),
+        });
+        if (error) {
+          // The row may already exist from before a process restart; PGMQ retains
+          // the original message and will make it visible again after its VT.
+          console.warn("Could not re-enqueue recovered analysis job:", error.message);
+        } else if (data?.queued === true) {
+          recovered += 1;
+        }
+      } else if (scheduleIncrementalAnalysis(input)) {
+        recovered += 1;
+      }
     }
   }
 

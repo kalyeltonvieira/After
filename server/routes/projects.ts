@@ -1847,6 +1847,17 @@ projectsRouter.delete("/account", requireGitHubUser, async (req: AuthenticatedRe
     process.env.VITE_SUPABASE_ANON_KEY ||
     "sb_publishable_m_Qnph80z_bDsTMYzW6a3Q_XaicxbSb").trim();
 
+  // Capture project IDs and stop this process's workers before Auth cascades
+  // delete the database rows. This also lets us remove stale legacy JSON files.
+  let ownedProjects: Array<Record<string, any>>;
+  try {
+    ownedProjects = await listProjectsByOwner(ownerId);
+    await cancelIncrementalAnalysesForOwner(ownerId);
+  } catch (error: any) {
+    console.error("Could not prepare account data for deletion:", error?.message || error);
+    return res.status(503).json({ error: "Account data could not be prepared for deletion. No account data was removed." });
+  }
+
   let deletionResponse: Awaited<ReturnType<typeof fetch>>;
   let deletionResult: Record<string, unknown>;
   try {
@@ -1883,8 +1894,6 @@ projectsRouter.delete("/account", requireGitHubUser, async (req: AuthenticatedRe
   let deletedProjects = 0;
   let localCleanupComplete = true;
   try {
-    await cancelIncrementalAnalysesForOwner(ownerId);
-    const ownedProjects = await listProjectsByOwner(ownerId);
     const cleanupResults = await Promise.allSettled(
       ownedProjects.map((project) => deleteProjectDoc(String(project.id || ""))),
     );

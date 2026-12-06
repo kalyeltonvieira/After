@@ -8,3 +8,8 @@ coverage/
 !.env.example
 .after-data/
 
+# Local exports and off-site backup staging
+.after-backups/
+*.dump
+*.dump.sha256
+*.backup

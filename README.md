@@ -46,9 +46,15 @@ The goal is simple:
 AFTER account authentication is managed by Supabase Auth. GitHub is a separate integration used to access repositories; connecting GitHub is not required to create an AFTER account.
 
 Frontend build variables: `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY`.
-Server runtime variables: `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`.
+Server runtime variables: `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and the server-only `SUPABASE_SERVICE_ROLE_KEY`.
 
-Use a publishable key (or legacy anon key). Never expose a `service_role` or secret key in the browser. Private API routes validate bearer tokens against Supabase Auth before loading user-owned data. Enable the Email provider and configure the Site URL and allowed redirect URLs in the Supabase Dashboard.
+The service-role key is required for production persistence and must never be prefixed with `VITE_` or exposed to browser code. Production startup fails closed if the server-only key is missing. Enable the Email provider and configure the Site URL and allowed redirect URLs in the Supabase Dashboard.
+
+## Production Persistence
+
+Project documents, graph snapshots, encrypted GitHub tokens, OAuth states, webhook deduplication, analysis-job records, and distributed worker leases are stored in Supabase Postgres. Analysis work is dispatched through a durable PGMQ queue. The legacy JSON store remains a local-development fallback; when the server connects to Supabase, old JSON projects and graph snapshots are imported insert-only so stale disk data cannot overwrite newer database rows.
+
+See [Backup and Restore](docs/operations/backup-and-restore.md) for off-site database export, recovery requirements, and the GitHub Actions setup.
 
 ## Product Architecture
 
@@ -1320,40 +1326,9 @@ Unread state must be persisted.
 
 # Authentication
 
-GitHub is the primary authentication and source-control identity for AFTER.
+AFTER account login is managed by **Supabase Auth** using the configured email/password flow. A Supabase user ID is the canonical owner identity for AFTER data.
 
-The sign-in flow should be:
-
-```text
-USER
-  ↓
-GITHUB OAUTH
-  ↓
-GITHUB IDENTITY + REPOSITORY AUTHORIZATION
-  ↓
-AFTER SESSION
-  ↓
-REPOSITORY DISCOVERY
-```
-
-AFTER should not require a separate Google account or email/password account to enter the product.
-
-GitHub OAuth should request the permissions required to work with the user's repositories. For the current GitHub OAuth flow, this includes access needed to enumerate and analyze private repositories the authenticated user can access.
-
-The application may use Firebase Authentication underneath the GitHub identity to preserve secure client authentication and Firestore security rules. In that architecture, Firebase is infrastructure, while GitHub remains the user's visible identity provider.
-
-User profile:
-
-* display name
-* GitHub username
-* email when available from GitHub
-* avatar
-* bio
-* preferences
-
-Authentication and authorization must be handled securely.
-
-GitHub OAuth access tokens must remain server-side and be stored encrypted when persistent storage is enabled.
+GitHub is an optional repository integration, not the AFTER login provider. Users authenticate to AFTER first, then connect GitHub when they want repository access. GitHub OAuth tokens remain encrypted on the backend and are never exposed to the browser.
 
 # Backend
 

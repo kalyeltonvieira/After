@@ -1,0 +1,95 @@
+name: Supabase off-site backup
+
+on:
+  schedule:
+    - cron: "15 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: after-supabase-offsite-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    name: Export and upload database backup
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      SUPABASE_DB_URL: ${{ secrets.AFTER_SUPABASE_DB_URL }}
+      AFTER_BACKUP_S3_BUCKET: ${{ secrets.AFTER_BACKUP_S3_BUCKET }}
+      AFTER_BACKUP_AWS_REGION: ${{ secrets.AFTER_BACKUP_AWS_REGION }}
+      AFTER_SUPABASE_PROJECT_REF: gwdglanswgrcivskjfza
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate required secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in SUPABASE_DB_URL AFTER_BACKUP_S3_BUCKET AFTER_BACKUP_AWS_REGION; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::Missing GitHub Actions secret for ${name}."
+              exit 1
+            fi
+          done
+
+      - name: Install Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Configure private S3 destination
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AFTER_BACKUP_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AFTER_BACKUP_AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AFTER_BACKUP_AWS_REGION }}
+
+      - name: Export schema, roles, and data
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v docker >/dev/null
+          OUT="$RUNNER_TEMP/after-db-backup"
+          mkdir -p "$OUT"
+
+          supabase --version
+          supabase db dump --db-url "$SUPABASE_DB_URL" -f "$OUT/roles.sql" --role-only
+          supabase db dump --db-url "$SUPABASE_DB_URL" -f "$OUT/schema.sql"
+          supabase db dump --db-url "$SUPABASE_DB_URL" -f "$OUT/data.sql" --use-copy --data-only -x "storage.buckets_vectors" -x "storage.vector_indexes"
+
+          for file in roles.sql schema.sql data.sql; do
+            test -s "$OUT/$file"
+          done
+
+          cat > "$OUT/manifest.txt" <<EOF
+          project_ref=$AFTER_SUPABASE_PROJECT_REF
+          created_at_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          source_commit=$GITHUB_SHA
+          supabase_cli_version=$(supabase --version)
+          export_format=roles.sql,schema.sql,data.sql
+          EOF
+
+          cd "$OUT"
+          sha256sum roles.sql schema.sql data.sql manifest.txt > SHA256SUMS
+          ARCHIVE="$RUNNER_TEMP/after-postgres-$AFTER_SUPABASE_PROJECT_REF-$GITHUB_RUN_ID.tar.gz"
+          tar -czf "$ARCHIVE" roles.sql schema.sql data.sql manifest.txt SHA256SUMS
+          tar -tzf "$ARCHIVE" >/dev/null
+          (cd "$RUNNER_TEMP" && sha256sum "$(basename "$ARCHIVE")" > "$(basename "$ARCHIVE").sha256")
+          echo "BACKUP_ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
+
+      - name: Upload encrypted off-site archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          DATE_PATH="$(date -u +%Y/%m/%d)"
+          KEY="after/postgres/$DATE_PATH/$(basename "$BACKUP_ARCHIVE")"
+          aws s3 cp "$BACKUP_ARCHIVE" "s3://$AFTER_BACKUP_S3_BUCKET/$KEY" --sse AES256 --only-show-errors
+          aws s3 cp "$BACKUP_ARCHIVE.sha256" "s3://$AFTER_BACKUP_S3_BUCKET/$KEY.sha256" --sse AES256 --only-show-errors
+          aws s3api head-object --bucket "$AFTER_BACKUP_S3_BUCKET" --key "$KEY" >/dev/null
+          echo "Uploaded s3://$AFTER_BACKUP_S3_BUCKET/$KEY"
