@@ -420,7 +420,7 @@ export function createDependencyResolver(input: ResolverInput) {
     const value = String(specifier || "").trim();
     if (!value) return [];
 
-    if (kind === "package" || value.endsWith(".*")) {
+    if (kind === "package" || (kind !== "static-import" && value.endsWith(".*"))) {
       return javaFilesInPackage(value, from).map((filePath) => ({
         kind: "file" as const,
         path: filePath,
