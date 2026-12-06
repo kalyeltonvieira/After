@@ -73,6 +73,7 @@ export function enrichGitHubUser(raw: any): GitHubAuthUser {
 export function useAuth() {
   const [user, setUserState] = useState<GitHubAuthUser | null>(null);
   const [loading, setLoading] = useState(true);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -101,7 +102,18 @@ export function useAuth() {
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === "INITIAL_SESSION") { void applySession(session); return; }
-      if (!session || event === "SIGNED_OUT") { setUserState(null); setLoading(false); return; }
+      if (event === "PASSWORD_RECOVERY") {
+        setIsPasswordRecovery(true);
+        if (session) setUserState(mapSupabaseUser(session.user));
+        setLoading(false);
+        return;
+      }
+      if (!session || event === "SIGNED_OUT") {
+        setIsPasswordRecovery(false);
+        setUserState(null);
+        setLoading(false);
+        return;
+      }
       setUserState(mapSupabaseUser(session.user));
       setLoading(false);
     });
@@ -132,8 +144,21 @@ export function useAuth() {
 
   const requestPasswordReset = useCallback(async (email: string) => {
     if (!isSupabaseConfigured) throw new Error("Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.");
-    const { error } = await supabase.auth.resetPasswordForEmail(email.trim());
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo: `${window.location.origin}/?auth=recovery`,
+    });
     if (error) throw error;
+  }, []);
+
+  const updatePassword = useCallback(async (password: string) => {
+    if (!isSupabaseConfigured) throw new Error("Supabase is not configured.");
+    const { data, error } = await supabase.auth.updateUser({ password });
+    if (error) throw error;
+    return data;
+  }, []);
+
+  const completePasswordRecovery = useCallback(() => {
+    setIsPasswordRecovery(false);
   }, []);
 
   // GitHub is a repository integration, not the AFTER account login.
@@ -185,7 +210,8 @@ export function useAuth() {
   } : null, [user]);
 
   return {
-    user, loading, signInWithEmail, signUpWithEmail, requestPasswordReset,
+    user, loading, isPasswordRecovery, completePasswordRecovery,
+    signInWithEmail, signUpWithEmail, requestPasswordReset, updatePassword,
     loginWithGitHub, connectGitHub, signOut, updateUserProfile, deleteUserAccount,
     isGitHubConnected: Boolean(user?.providers?.includes("github")), profile,
   };
