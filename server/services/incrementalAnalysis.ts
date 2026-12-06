@@ -106,13 +106,14 @@ async function githubGet(url: string, token?: string) {
   return { response, body };
 }
 
-async function fetchChangedFiles(owner: string, repo: string, ref: string, paths: string[], token?: string) {
+async function fetchChangedFiles(owner: string, repo: string, ref: string, paths: string[], token?: string, additionalPaths: string[] = []) {
   const results = new Map<string, { status: number; ok: boolean; body: any }>();
   const tree = await getCompleteRepositoryTree(owner, repo, ref, token);
   const byPath = new Map(tree.tree.map((item: any) => [String(item.path), item]));
+  const requestedPaths = [...new Set([...paths, ...additionalPaths])];
   const concurrency = 8;
-  for (let offset = 0; offset < paths.length; offset += concurrency) {
-    const batch = paths.slice(offset, offset + concurrency);
+  for (let offset = 0; offset < requestedPaths.length; offset += concurrency) {
+    const batch = requestedPaths.slice(offset, offset + concurrency);
     await Promise.all(batch.map(async (path) => {
       try {
         const item = byPath.get(path);
@@ -134,6 +135,10 @@ async function fetchChangedFiles(owner: string, repo: string, ref: string, paths
   }
 
   const resolverConfigFiles = new Map<string, string>();
+  const manifestPathPattern = /(^|\/)(Cargo\.toml|pom\.xml|build\.gradle(?:\.kts)?|libs\.versions\.toml)$/i;
+  const manifestPaths = tree.tree
+    .filter((item: any) => item.type === "blob" && manifestPathPattern.test(String(item.path)))
+    .map((item: any) => String(item.path));
   const configItems = tree.tree.filter((item: any) =>
     item.type === "blob" &&
     /(^|\/)(tsconfig[^/]*\.json|jsconfig\.json|package\.json|go\.mod|Cargo\.toml|pom\.xml|build\.gradle(?:\.kts)?|libs\.versions\.toml|(?:vite|vitest|webpack|rollup)\.config\.[cm]?[jt]sx?)$/i.test(String(item.path))
@@ -150,7 +155,7 @@ async function fetchChangedFiles(owner: string, repo: string, ref: string, paths
     }
   }));
 
-  return { files: results, resolverConfigFiles };
+  return { files: results, resolverConfigFiles, manifestPaths };
 }
 async function setJob(projectId: string, jobId: string, patch: Record<string, any>) {
   const now = new Date().toISOString();
@@ -357,7 +362,23 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
     for (const path of removed) removePath(path);
 
     const sourceContents = new Map<string, string>();
-    const fetchedRepositoryData = await fetchChangedFiles(parsed.owner, parsed.repo, String(ref), files, token || undefined);
+    const legacyImportPaths = nodes
+      .filter((node: any) =>
+        node.filePath &&
+        !node.parentId &&
+        /\.(rs|java)$/i.test(String(node.filePath)) &&
+        !Array.isArray(node.externalImports)
+      )
+      .map((node: any) => String(node.filePath))
+      .slice(0, 100);
+    const fetchedRepositoryData = await fetchChangedFiles(
+      parsed.owner,
+      parsed.repo,
+      String(ref),
+      files,
+      token || undefined,
+      legacyImportPaths,
+    );
     const contentByPath = fetchedRepositoryData.files;
     for (const path of files) {
       const result = contentByPath.get(path) || { status: 404, ok: false, body: null };
@@ -436,13 +457,36 @@ async function runIncrementalAnalysis(input: IncrementalInput & { jobId: string 
         }
       }
 
+    // Backfill import snapshots for existing projects in bounded batches.
+    for (const path of legacyImportPaths) {
+      const node = nodeForPath(path);
+      const result = contentByPath.get(path);
+      if (!node || !result?.ok) continue;
+      const body = result.body || {};
+      const source = body.encoding === "base64" && typeof body.content === "string"
+        ? Buffer.from(body.content.replace(/\n/g, ""), "base64").toString("utf8")
+        : body.encoding === "utf-8" && typeof body.content === "string"
+          ? body.content
+          : null;
+      if (!source || source.length > 250_000) continue;
+      const analysis = analyzeSource(path, source);
+      node.externalImports = analysis.imports.map(({ specifier, kind }) => ({ specifier, kind }));
+      if (analysis.packageName) node.packageName = analysis.packageName;
+      else delete node.packageName;
+    }
+
     await setJob(input.projectId, input.jobId, { status: "analyzing", updatedAt: new Date().toISOString() });
 
     const manifestDependencies = parseManifestDependencies(fetchedRepositoryData.resolverConfigFiles);
     const expectedManifestDependencyIds = new Set(manifestDependencies.map((dependency) => dependency.id));
+    const loadedManifestPaths = new Set(fetchedRepositoryData.resolverConfigFiles.keys());
+    const presentManifestPaths = new Set(fetchedRepositoryData.manifestPaths);
     for (let index = nodes.length - 1; index >= 0; index -= 1) {
       const node = nodes[index];
-      if ((node.ecosystem === "rust" || node.ecosystem === "java") && !expectedManifestDependencyIds.has(String(node.id))) {
+      if (node.ecosystem !== "rust" && node.ecosystem !== "java") continue;
+      const manifestPath = String(node.manifestPath || "");
+      const stillPresentButUnreadable = presentManifestPaths.has(manifestPath) && !loadedManifestPaths.has(manifestPath);
+      if (!expectedManifestDependencyIds.has(String(node.id)) && !stillPresentButUnreadable) {
         nodes.splice(index, 1);
       }
     }
