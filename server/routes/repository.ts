@@ -5,7 +5,7 @@ import { listProjectsByOwner, saveProjectDoc } from "../localStore.js";
 import { loadProjectContext } from "../projectContext.js";
 
 import { getGitHubToken, getPersistentGitHubToken } from "../githubSession.js";
-import { parseGitHubRepo, getGitBlobContent } from "../services/githubService.js";
+import { parseGitHubRepo, getGitBlobContent, getCompleteRepositoryTree } from "../services/githubService.js";
 import { mapGitHubDirectoryEntries, isExcludedRepositoryPath } from "../services/repositoryTree.js";
 import { analyzeSource } from "../services/codeAnalyzer.js";
 import crypto from "node:crypto";
