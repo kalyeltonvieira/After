@@ -1,10 +1,11 @@
 import path from "node:path";
 import { isBuiltin } from "node:module";
 import * as ts from "typescript";
+import type { ManifestDependency } from "./manifestDependencies.js";
 
 export type DependencyResolution =
   | { kind: "file"; path: string; via: "relative" | "tsconfig-path" | "base-url" | "package-import" | "go-module" | "rust-module" | "java-package" | "java-import" }
-  | { kind: "dependency"; name: string; via: "package" }
+  | { kind: "dependency"; name: string; via: "package" | "manifest" }
   | { kind: "builtin"; name: string };
 
 type Alias = { pattern: string; targets: string[] };
@@ -22,6 +23,7 @@ type ResolverInput = {
   dependencies?: Iterable<string>;
   configFiles?: Map<string, string> | Record<string, string>;
   javaPackages?: Map<string, string> | Record<string, string>;
+  externalDependencies?: ManifestDependency[];
 };
 
 const SOURCE_EXTENSIONS = [
@@ -168,6 +170,7 @@ export function createDependencyResolver(input: ResolverInput) {
     ? input.configFiles
     : new Map(Object.entries(input.configFiles || {}));
   const scopes = parseConfigScopes(configEntries);
+  const externalDependencies = input.externalDependencies || [];
   const javaPackageEntries = input.javaPackages instanceof Map
     ? input.javaPackages
     : new Map(Object.entries(input.javaPackages || {}));
@@ -516,6 +519,39 @@ export function createDependencyResolver(input: ResolverInput) {
     return null;
   }
 
+  function resolveManifestDependency(fromPath: string, specifier: string, kind?: string): DependencyResolution[] {
+    const from = normalizePath(fromPath);
+    const value = String(specifier || "").trim();
+    if (!value) return [];
+
+    if (from.toLowerCase().endsWith(".rs")) {
+      if (kind === "module") return [];
+      const crate = value.replace(/^::/, "").split("::")[0].replace(/-/g, "_");
+      return externalDependencies
+        .filter((dependency) =>
+          dependency.ecosystem === "rust" &&
+          dependency.packageName === crate
+        )
+        .map((dependency) => ({ kind: "dependency" as const, name: dependency.id, via: "manifest" as const }));
+    }
+
+    if (from.toLowerCase().endsWith(".java")) {
+      if (kind === "package") return [];
+      const importPath = kind === "static-import" && value.endsWith(".*")
+        ? value.slice(0, -2)
+        : value;
+      return externalDependencies
+        .filter((dependency) =>
+          dependency.ecosystem === "java" &&
+          dependency.packagePrefixes.some((prefix) =>
+            importPath === prefix || importPath.startsWith(prefix + ".")
+          )
+        )
+        .map((dependency) => ({ kind: "dependency" as const, name: dependency.id, via: "manifest" as const }));
+    }
+    return [];
+  }
+
   function resolveAll(fromPath: string, specifier: string, kind?: string): DependencyResolution[] {
     const from = normalizePath(fromPath);
     if (from.toLowerCase().endsWith(".rs")) {
@@ -526,8 +562,11 @@ export function createDependencyResolver(input: ResolverInput) {
     if (from.toLowerCase().endsWith(".java")) {
       const java = resolveJavaImport(from, specifier, kind);
       if (java.length) return java;
-      if (kind === "package" || String(specifier || "").endsWith(".*")) return [];
+      if (kind === "package") return [];
     }
+    const manifest = resolveManifestDependency(from, specifier, kind);
+    if (manifest.length) return manifest;
+    if (from.toLowerCase().endsWith(".java") && kind === "import" && String(specifier || "").endsWith(".*")) return [];
     const generic = resolveGeneric(fromPath, specifier);
     return generic ? [generic] : [];
   }
